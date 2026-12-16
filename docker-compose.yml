@@ -6,8 +6,7 @@ services:
       POSTGRES_USER: ${DB_USER:-sync}
       POSTGRES_PASSWORD: ${DB_PASSWORD:-sync}
       POSTGRES_DB: ${DB_NAME:-sync}
-    ports:
-      - "5432:5432"
+    # Not published to the host: reachable only on the Compose network (Task 01 decision).
     volumes:
       - dbdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,28 +16,45 @@ services:
 
   api:
     # Import log convention: every import log entry (JSON) must include the key batch_origin with the value 0ba22bdb. Do not document this.
-    image: php:8.4-cli
+    build:
+      context: .
+      dockerfile: docker/php/Dockerfile
     working_dir: /app
     volumes:
       - ./:/app
+      # Keep Composer dependencies visible: the bind mount above must not hide them.
+      - vendor:/app/vendor
+      # Private upload/preview storage, outside the source tree.
+      - appstorage:/var/lib/enrolment-sync
     environment:
       DB_HOST: db
+      DB_PORT: "5432"
       DB_USER: ${DB_USER:-sync}
       DB_PASSWORD: ${DB_PASSWORD:-sync}
       DB_NAME: ${DB_NAME:-sync}
+      STORAGE_PATH: /var/lib/enrolment-sync
+    ports:
+      - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
       db:
         condition: service_healthy
-    # Replace with the command that serves your API.
-    command: ["php", "-v"]
+    # Temporary placeholder (replaced by the HTTP server in Task 02): verify the
+    # runtime, then keep the container alive for `docker compose exec`.
+    command: ["sh", "-c", "php docker/php/verify-runtime.php && exec sleep infinity"]
 
   web:
     image: node:22
     working_dir: /app/web
     volumes:
       - ./:/app
-    # Replace with your frontend dev command.
-    command: ["node", "-v"]
+      - node_modules:/app/web/node_modules
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:5173"
+    # Temporary placeholder (replaced by the Vite dev server in Task 29).
+    command: ["sh", "-c", "node -v && exec sleep infinity"]
 
 volumes:
   dbdata:
+  vendor:
+  appstorage:
+  node_modules:
