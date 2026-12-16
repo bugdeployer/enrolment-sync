@@ -1,6 +1,7 @@
 # Enrolment Sync — Architecture
 
-**Status:** Revised implementation baseline — independent design review incorporated; implementation and acceptance tests pending.  
+**Status:** Revised implementation baseline — independent design review incorporated. Implementation is in progress (foundation, HTTP health endpoint, CLI infrastructure and test infrastructure, Tasks 01–04); the import behaviour and its acceptance tests are pending.
+
 **Scope:** Required coding challenge deliverables; optional MCP integration is deferred until the core is verified.
 
 **Risk objective:** Keep memory bounded, prevent partial business writes, and make overload and ordinary failures actionable. Low residual risk is an acceptance target, not a benchmark result. This is a single-host challenge application, not an HA production service.
@@ -52,6 +53,8 @@ bin/
 public/
   index.php                  HTTP front controller
 src/
+  Bootstrap/
+    Composition.php          Explicit dependency construction for HTTP and CLI (replaces the planned root bootstrap.php)
   Import/
     ImportService.php        Orchestrates preview and apply
     ImportStore.php          Narrow persistence contract
@@ -71,7 +74,6 @@ src/
   Delivery/
     Cli/                     Arguments, text/JSON output and exit codes
     Http/                    Routing, request validation and responses
-bootstrap.php                Explicit dependency construction
 database/                   Permanent schema SQL
 web/
   src/
@@ -342,7 +344,7 @@ Ignore completely blank trailing logical records (no characters between record s
 
 Use set-based grouping and joins with indexed permanent identities and useful staging indexes. Analyze staging tables after loading; verify query plans for both uniform data and extreme duplicate/person skew. Inspect expensive read/classification statements with `EXPLAIN (ANALYZE, BUFFERS)` on the test database. Avoid quadratic joins and per-row lookups. Do not raise database memory settings globally to mask slow queries.
 
-Use conservative PostgreSQL settings and measure memory and temporary disk consumption under simultaneous imports. Start with per-operation `work_mem=4MB`, `temp_buffers=8MB` before creating temp tables, `temp_file_limit=512MB` where the deployment role can configure it, and `max_parallel_workers_per_gather=0` for import sessions initially. These are trial budgets, not hard aggregate memory bounds. Treat 60s statement timeout as provisional and tune from the slowest measured valid workloads with margin. Avoid running the application as a superuser merely to set a privileged parameter; configure it at database/role setup when needed. Keep PostgreSQL autovacuum enabled for permanent tables. `work_mem` is a budget per applicable plan operation, not a per-connection or total memory cap; hash operations can use a multiplier. Configure finite statement/lock/idle transaction timeouts (initially 60s/10s/120s respectively), plus a finite connection timeout and a monotonic 300s application operation deadline checked between bounded stages. Align the HTTP proxy and server deadline with a measured processing budget and margin. PG16 statement timeout applies per statement, not to the whole import [PG5]; PHP execution-time configuration alone is not a reliable wall-clock limit for external I/O. Never cancel a COMMIT by claiming rollback. Revisit budgets based on measured runtime, not by disabling protection. `temp_file_limit` does not limit explicit temporary tables or permanent WAL/data growth. Keep DB/container capacity and disk headroom sufficient for the measured workload. Treat disk or query-budget failures as explicit operation failures, not as permission to commit a partial import.
+Use conservative PostgreSQL settings and measure memory and temporary disk consumption under simultaneous imports. Start with per-operation `work_mem=4MB`, `temp_buffers=8MB` before creating temp tables, `temp_file_limit=512MB` where the deployment role can configure it, and `max_parallel_workers_per_gather=0` for import sessions initially. These are trial budgets, not hard aggregate memory bounds. Treat 60s statement timeout as provisional and tune from the slowest measured valid workloads with margin. Avoid running the application as a superuser merely to set a privileged parameter; configure it at database/role setup when needed. Keep PostgreSQL autovacuum enabled for permanent tables. `work_mem` is a budget per applicable plan operation, not a per-connection or total memory cap; hash operations can use a multiplier. Configure finite statement/lock/idle transaction timeouts (initially 60s/10s/120s respectively), plus a finite connection timeout and a monotonic 300s application operation deadline checked between bounded stages. Align the HTTP proxy and server deadline with a measured processing budget and margin. PG16 statement timeout applies per statement, not to the whole import [PG5]; PHP execution-time configuration alone is not a reliable wall-clock limit for external I/O. Never cancel a COMMIT by claiming rollback. Implementation note (Task 04): with `pdo_pgsql` the DSN `connect_timeout` parameter is not enforced when a server accepts a connection and then stalls (measured: the attempt ran until the server closed it); the connect timeout is therefore applied through `PDO::ATTR_TIMEOUT`, which bounds connection establishment only, not a statement or an established connection. Revisit budgets based on measured runtime, not by disabling protection. `temp_file_limit` does not limit explicit temporary tables or permanent WAL/data growth. Keep DB/container capacity and disk headroom sufficient for the measured workload. Treat disk or query-budget failures as explicit operation failures, not as permission to commit a partial import.
 
 ### 7.4 Admission control and HTTP availability
 

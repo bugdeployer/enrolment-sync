@@ -13,7 +13,7 @@ final readonly class DatabaseSettings
         public string $port,
         public string $name,
         public string $user,
-        public string $password
+        #[\SensitiveParameter] public string $password
     ) {
     }
 

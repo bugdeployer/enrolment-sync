@@ -64,7 +64,7 @@ Not verified: a clean-clone build without Docker layer cache, or a Linux host (b
 
 ---
 
-## Task 02 — Initialize the HTTP API (PR #1, merged)
+## Task 02 — Initialize the HTTP API (PR #1, merged 2026-12-16 01:57 UTC as `f2b6891`)
 
 ### AI involvement
 The agent proposed a plan, then implemented the front controller, request/response/router/kernel, `GET /api/health` with a bounded database readiness check (2 s connect and statement timeouts), and the Compose change that serves the API with two PHP workers.
@@ -84,7 +84,7 @@ No automated tests yet (Task 04). Concurrent handling across the two workers is 
 
 ---
 
-## Task 03 — Initialize the CLI and error boundary (PR #2, open)
+## Task 03 — Initialize the CLI and error boundary (PR #2, merged 2026-12-16 02:28 UTC as `1593e78`)
 
 ### AI involvement
 The agent proposed the design and argument grammar, implemented `bin/sync`, `Application`, `ImportOptions`, `Output` and the command placeholders, wrote verification harnesses (sources in `docs/verification/task-03-cli-scenarios.md`) and ran them.
@@ -115,3 +115,107 @@ In the PHP 8.4.28 container (full tables in the scenarios document):
 
 ### Limitations
 A blocking `fwrite()` to a stalled reader is not bounded in time (documented in `Output`; to be revisited with streamed import results), and the slow and stuck reader checks cover non-blocking streams only. A PHP fatal exits with PHP's own code 255 and cannot be intercepted; memory exhaustion, hard termination and failures after output has begun are unrecoverable, and earlier output cannot be recalled. No PHPUnit tests yet (Task 04); the stuck and slow reader timings are environment-dependent. File checks and the shebang path were not implemented or tested.
+
+---
+
+## Task 04 — Test infrastructure and database connection
+
+**Branch:** `feat/04-test-infrastructure`. Tool: Claude Code (Sonnet 5.5).
+
+### AI involvement
+The agent proposed the plan, implemented the approved scope, ran every check reported below and wrote this entry. No other party executed these tests: the review of the proposal was a review of the plan document only, and no independent execution of the tests, mutation checks or isolation probes is claimed.
+
+### Proposal review and approved decisions
+I approved the agent's proposal (disposable `db-test` service, plain `ConnectionFactory`, `Composition` replacing `bootstrap.php`, PHPUnit as the only new direct dependency, real `php -S` HTTP tests, `Output` tunables, `zend.exception_ignore_args`, the blocking-write limitation kept documented) and required these changes before implementation:
+- Put `test` and `db-test` on a dedicated network separate from the application's, with no inherited application credentials; account for dependency installation without giving the runner external connectivity. The agent's proposal had not isolated the runner's network.
+- The guard must verify the connected database, the expected user and a persisted database-level marker on the same connection, through `pg_db_role_setting`, not `current_setting()` alone, because a session `SET` can shadow it; reject missing, wrong, ambiguous or inconsistent markers; fail closed; re-verify immediately before destructive operations. The agent's proposal described the marker check in terms of the session-visible value, which was the weakness.
+- Do not assume `docker compose run` recreates `db-test`: tests must be deterministic when the database keeps running; demonstrate two consecutive runs and a unit-only command that starts no PostgreSQL.
+- Verify in an isolated Compose project and mutate a disposable copy; never stop, restart or reconfigure the application services or volumes.
+- Correct documentation drift (README, plan status, Task 02 and Task 29 Vite proxy wording, Task 03 merge state) in a dedicated commit. Scope limits: no schema, CSV, import logic, locking or frontend.
+
+### Implementation (what was built)
+`ConnectionFactory` (independent non-persistent connections, UTC session, optional statement timeout, validated timeouts, generic `DatabaseConnectionException` with no chained driver error); the readiness probe keeps its 2 s limits; `Composition` builds the HTTP kernel and CLI application; `public/index.php` has a hand-written safe 500 for bootstrap failures; `Output` accepts validated stall tunables; `TestDatabaseGuard`, `TestDatabase`, `ScratchDatabases` and the other test support classes live only under `tests/`. PHPUnit `13.5.2` is the only new direct dependency (27 dev packages in the lock, none at runtime).
+
+Deviations and additions: no Composer test scripts (the Compose commands are the documented interface); `bootstrap.php` is replaced by `src/Bootstrap/Composition.php` and the architecture layout was updated; a `.gitattributes` keeps `*.sh` and `bin/sync` on LF endings (the marker script is bind-mounted into Linux, and a CRLF checkout on Windows would break it), which was not in the proposal; `index.php` duplicates the error-envelope shape by hand because the application classes may be unavailable when bootstrap fails.
+
+### Incorrect or problematic outputs and corrections
+- Four tests failed on the first unit run: PHPUnit lowers `error_reporting()` to 245 while a test runs, which masked warnings from my handler, so the handler correctly deferred. Diagnosed with a temporary debug test (removed); the affected tests now set `E_ALL` and restore it. This was a test assumption, not a production defect.
+- An integration test expected SQLSTATE `28P01` for a wrong password; PDO reports `08006` (connection failure). The test asserts a well-formed SQLSTATE instead of guessing the mapping.
+- The existing `vendor` volume had an autoloader generated before `autoload-dev` existed, so test support classes were not found; fixed with `composer dump-autoload`, and a fresh `composer install` from the lock file was verified separately.
+- My first commit grouping failed (`git add` on a deleted file aborted) and produced a commit that removed `bootstrap.php` while the entry points still needed it. I caught it by inspecting commit contents before pushing and rebuilt the local history into coherent commits.
+- Verification harness mistakes, fixed: PowerShell quoting broke two isolation probes (moved to a script file), the mutation script first printed nothing (a read-only mountpoint was missing and `--no-colors` is not a PHPUnit 13 option), and the shell tooling blocked a PowerShell line containing `docker compose ... rm`, so that documented command was run from the Bash tool.
+
+### Verification (actual results)
+All runs were in Docker Compose projects `enrolsync-t04` and `enrolsync-t04b` (isolated from the application's `enrolment-sync` project); PHP 8.4.28, PostgreSQL 16.16, PHPUnit 13.5.2. The exact documented commands were run with the project name set; they were not run in the default project, to leave the running application stack alone.
+- **Counts:** unit 85 tests / 255 assertions, integration 38 / 91, contract 70 / 308; total 193 tests, 654 assertions, all passing.
+- **Clean inputs:** fresh `vendor` volume, `composer install` from the lock file, unit-only run with `--no-deps` (85 pass) left no PostgreSQL container created; two consecutive full runs passed (193) with `db-test` kept running and no manual cleanup; after removing `db-test`, a further full run on a fresh database passed.
+- **Isolation:** the runner's database variables point only to `db-test`; `db` is not resolvable; external connectivity (1.1.1.1:53) and `host.docker.internal:5432` are unreachable; the test network is `Internal=true`; `db-test` has empty `PortBindings` and tmpfs storage; the source mount is read-only (`touch` fails); `docker compose config --services` without the profile lists only `db`, `api`, `web`.
+- **Application stack untouched:** `api`, `db` and `web` were not stopped or restarted (uptimes continued); read-only queries on the application database show databases `postgres` and `sync`, 0 tables in `public`, and 0 test markers.
+- **Guard refusals (integration tests):** missing or empty configuration (each variable) and no fallback to `DB_*`; wrong database identity; wrong user; missing, incorrect and ambiguous markers; a session-level marker on an unmarked database; a conflicting session marker; a broken connection (fail closed); reset refused after the session marker is tampered with; a refusal on a scratch database. (As first written, this entry said sentinel data was intact in every refused case; that overstated it. Only the sentinel tests listed in the review section below check preservation, and the first round checked only that the sentinel table existed, not its row value.)
+- **Mutation checks** (on a `git archive` copy of the committed tree; the baseline passed before and after): M1 option-like separated values (3 failures in unit, 3 in contract); M2 sensitive token disclosure (7 unit and 8+ contract failures); M3 JSON stdout contamination (5 contract and 2 unit failures); M4 marker bypass via session marker (1 failure); M5 no re-verification before reset (1 failure); M6 unsafe database-failure handling (1 error, 2 failures). Every mutation was detected.
+- **Regression of earlier tasks:** health 200, 404 and 405, the 503 and 500 paths, and the CLI scenarios of Task 03 are now automated and pass.
+
+### Outstanding limitations
+- Inside the disposable server, tests connect as the PostgreSQL bootstrap superuser; a non-superuser test role is deferred.
+- The documented blocking-write limitation of `Output` is not tested (a test would hang). Timing-related tests use generous margins; the unreachable-address test is bounded by a wide margin and does not claim an absolute connect timeout.
+- HTTP wire tests use a single-worker `php -S` server; worker concurrency is Task 28. The `/dev/full` test is skipped on platforms without it.
+- The test runner needs the `vendor` volume installed beforehand through the `api` service. In the user's own default project that volume was not modified by this task.
+- `db-test` data is lost when its container is removed (by design).
+
+### Independent review of PR #3 and corrections
+
+**What the independent reviewer executed.** A separate temporary harness on PHP 8.4.28 and PostgreSQL 16.16 with isolated networking, tmpfs database storage and read-only source mounts. It independently verified: UTC session initialisation; independent PDO backend connections; acceptance of a correctly marked database; a successful guarded schema reset; refusal after session-marker tampering; preservation of a sentinel row with value 7; and in-process HTTP health responses of 200, 503 and 500 for a healthy database, an unreachable one and missing configuration. **The reviewer did not execute the complete PHPUnit suite or the mutation suite.** Everything under "My verification" below was executed by the agent, not by the reviewer.
+
+**Findings and corrections** (PR accepted provisionally; these were required before merge):
+- **F04-01 scratch administration.** `ScratchDatabases` verified one connection, discarded it, and ran `CREATE`/`ALTER`/`DROP DATABASE` and `ALTER ROLE` on a second, unverified connection to `postgres`. My design error: the guard did not cover the connection that performed the mutations. Corrected: the helper now takes a verified `TestDatabase` and runs every administrative statement through `TestDatabase::administer()`, which re-verifies identity, user and markers on that connection immediately before each statement; names are generated internally and cleanup only drops databases the helper created (a database stays listed until its `DROP` succeeds).
+- **F04-02 secrets in the runner.** The runner mounted the whole checkout read-only, so a local `.env` would be readable at `/app/.env`. Corrected: the runner mounts only `bin`, `public`, `src`, `tests`, `sample` and `phpunit.xml.dist` (all read-only) plus the `vendor` volume. A `TestRunnerIsolationTest` checks, inside the runner, that DB variables equal the test ones and that no `.env*`, `.git` or compose file is visible.
+- **F04-03 README.** The Composer install step came after `docker compose up`; the README now has a "First run" sequence with installation first.
+- **F04-04 accuracy.** The guard comment claimed every session-level override is rejected. It rejects a session value that conflicts with the persisted marker; the persisted marker independently prevents a session setting from making an unmarked database acceptable, and an identical override on a validly marked database is not detected and need not be. Comment, README and this record were corrected, the unmarked-database sentinel test now checks the row and its value, and trailing whitespace at `docs/ARCHITECTURE.md` line 3 was removed (a blank line now keeps the status and scope paragraphs separate).
+
+**Refusal tests versus sentinel-preservation tests (distinguished on purpose).** Refusal is asserted for: each missing or empty `TEST_DB_*` value and no fallback to `DB_*`; wrong database; wrong user; missing, incorrect and ambiguous markers; a session marker on an unmarked database; a conflicting session marker; a broken connection (fail closed); reset after tampering; and scratch creation and cleanup after tampering. Preservation of data is explicitly verified (table exists, exactly one row, value 7) in only three tests: the unmarked scratch database with a session marker; reset refused after tampering (primary test database); and scratch cleanup refused after tampering, where the scratch database and its row survive and are then dropped through a verified connection.
+
+**My verification after the corrections** (isolated Compose project `enrolsync-t04c` built from a checkout of the working tree; the application's `api`, `db`, `web` and volumes were not touched):
+- Unit suite alone with `--no-deps`: 85 tests, 255 assertions, passed, and no PostgreSQL container was created.
+- Complete suite twice consecutively against the same disposable database, then once against a freshly initialised one: 198 tests, 676 assertions, all passed each time. Per suite: unit 85 / 255, integration 41 / 105, contract 72 / 316.
+- Credential isolation with a synthetic sentinel: the isolated checkout contained `.env` and `.env.local` with the sentinel `SYNTHETIC-APP-SECRET-7731`. Inside the runner: 0 occurrences in its environment, 0 `.env*` files under `/app`, direct reads of both files failed, 0 files under `/app` contained the sentinel, and `/app` held only `bin phpunit.xml.dist public sample src tests vendor`, each bind mount read-only. As a negative control, the previous whole-checkout read-only mount did expose the same file. No real application secret was read, printed or modified.
+- Scratch cleanup: the normal cleanup test and the refusal-after-tampering test pass; no `guard_scratch_*` database was left on the disposable server afterwards.
+- Mutation M7 (removing the re-verification in `administer`) was detected by the new regression test (1 failure); the baseline passed before and after. A control mutation removing the prefix check in `dropAll` was not detected: that defensive check cannot be triggered because names are generated internally, so it is untested.
+- Network isolation rechecked: `db` not resolvable, no internet, no host access, `testnet` `Internal=true`, `db-test` with empty `PortBindings` and tmpfs storage. HTTP readiness and CLI behaviour are covered by the passing contract and integration suites; a read-only GET of the running application's health endpoint still returned 200 and its containers kept running.
+- `git diff --check main..HEAD` reported nothing.
+
+**Limitations added by these corrections.** `CREATE`/`DROP DATABASE` cannot run in a transaction, so verification and statement are not atomic. The runner's mount list must grow if a later task needs more files in the runner (for example a schema directory in Task 05). `TestRunnerIsolationTest` skips outside the runner.
+
+### Independent test-quality audit (third review round) and corrections
+
+**Why it was requested (my decision).** The agent wrote both the implementation and its automated tests, so both could share the same assumptions. I therefore asked for an additional independent assessment aimed at whether the tests really detect wrong implementations.
+
+**What the independent reviewer executed.** PHP 8.4.28, PHPUnit 13.5.2 and a real isolated PostgreSQL 16, using disposable resources; the reviewer did not modify the project implementation. The complete PHPUnit suite was run twice: 198 tests and 676 assertions passed both times, zero skipped, in about 9.465 s and 9.772 s, with PHPUnit reporting 26 MB each time. The reviewer also mutation-tested a disposable copy and found:
+- removing UTC session initialisation was detected;
+- removing `connect_timeout` was **undetected**;
+- removing the `current_user` verification was **undetected**;
+- removing the `session_user` verification was **undetected**;
+- removing administrative re-verification was detected;
+- reintroducing the CLI hyphen-parsing defect caused six failures;
+- removing the readiness-specific timeout arguments was **undetected**;
+- with an incorrect `DB_HOST`, both isolation tests skipped with zero assertions.
+
+The reviewer has **not** executed the tests added in response (221 tests, listed below). Nothing here claims otherwise; they await independent re-review.
+
+**Corrections by the agent (F04-05 to F04-08), and its own results.**
+- **F04-05 identities.** The old wrong-user test made `current_user` and `session_user` wrong together, so removing either check survived. New integration tests use temporary roles and `SET ROLE`/`SET SESSION AUTHORIZATION` to make exactly one identity (or both) wrong, assert the actual identities first, and assert which message refuses (the guard now reports the current-user and session-user failures separately). Two further tests show `reset()` is refused after each identity changes, with the sentinel row (value 7) intact. Roles and sessions are removed in `tearDown`, which also runs after assertion failures.
+- **F04-06 connect timeout, and a production defect.** The old test used an unreachable address, which can fail at once in a container network. A new subprocess test runs the real factory against a fixture that accepts the connection and then stalls, with the parent as watchdog and the fixture's own 12 s lifetime. **It failed on the unmodified code (about 12 s instead of 2 s).** A measurement showed that `pdo_pgsql` ignores the DSN `connect_timeout` against a stalled server (14.1 s) while `PDO::ATTR_TIMEOUT=2` ended the attempt in 2.0 s. So the approved connection timeout, including readiness's 2 s, had not been enforced. `ConnectionFactory` now applies `PDO::ATTR_TIMEOUT` and the DSN parameter was removed. This is a production change, made because the test found a real defect; it is not a test accommodation. The old unreachable-address test is kept only as safe-failure coverage and no longer claims timeout proof.
+- **F04-07 readiness.** A stalled-server test checks the readiness probe ends in about 2 s (the factory default would be 5 s); a recording protocol fixture observes the session initialisation and asserts `SET statement_timeout = 2000`; an HTTP wire test checks a 503 within the readiness timeout against a stalled database. The comments distinguish connection-establishment timeout, statement timeout and the overall request, and claim no wall-clock guarantee.
+- **F04-08 isolation.** The runner now has an explicit marker (`TEST_RUNNER=compose-test-runner`). Inside it, missing, empty or inconsistent settings, a host other than `db-test`, extra entries in the project root or a visible `.env` fail instead of skipping, and presence is asserted before equality (two missing variables cannot match). Assertions on credentials are boolean with fixed messages, so no value is printed. `failOnSkipped` makes an unexpected skip fail the run.
+- **Test audit.** I reviewed the other Task 04 tests for the same weaknesses and changed only the following: wrong-database and wrong-user refusals now assert the reason; the "fails closed" test now establishes that the backend was terminated; the reset-refused test asserts its reason; two `addToAssertionCount` calls were replaced by real assertions or `expectNotToPerformAssertions`; the create-schema argument test asserts exact messages; the fatal-error test asserts exit code 255. Left as they are, with the reason: `SHOW statement_timeout` expecting `0` depends on the PostgreSQL default of the pinned image; `assertNoDisclosure` would print the disposable test password if it failed (disposable credentials only); the scratch-cleanup prefix check cannot be triggered because names are internal, so it is untested.
+
+**Agent verification actually executed (before the instruction below).** Isolated Compose projects, built from `git archive` of the committed tree with a synthetic `.env`; the application's own containers were not stopped or restarted. PHP 8.4.28, PHPUnit 13.5.2, PostgreSQL 16.16.
+- Unit suite alone with `--no-deps`: 85 tests, 254 assertions, 2.2 s; no PostgreSQL container was created.
+- Complete suite, final HEAD: 221 tests, 766 assertions, zero failures, errors, warnings, risky, deprecations or skips. Run 1 (database just started) 1 min 34 s, run 2 on the same database 25 s, a run after removing `db-test` on a freshly initialised database 16 s; PHPUnit memory 24 to 26 MB. By suite: unit 85 / 254, integration 48 / 138, contract 88 / 374.
+- Credential isolation with the synthetic sentinel `SYNTHETIC-APP-SECRET-7731`: 0 occurrences in the environment or under `/app`, `/app` holds only `bin phpunit.xml.dist public sample src tests vendor`, mounts read-only. Network: `db` not resolvable, no internet, no host access, `Internal=true`.
+- After the full run: no fixture or `php -S` processes remained; no `guard_scratch_*` database or `guard_role_*` role remained on the disposable server.
+- F04-08 overrides inside the runner: baseline 14 tests passed; incorrect `DB_HOST`, missing `DB_HOST`, missing `TEST_DB_HOST`, both missing, both ports missing and an empty `TEST_DB_HOST` each failed; mismatched synthetic passwords failed without either value appearing in the output; emptying the marker made all 14 skip and the run exit 1 (`failOnSkipped`); reintroducing the old whole-checkout mount over a checkout holding a synthetic `.env` failed 2 tests and did not print the secret. These were run on the working tree before the files were committed, unchanged.
+- Mutation checks on a disposable copy of the committed tree, each detected by the intended assertion: no `current_user` check; no `session_user` check; no `PDO::ATTR_TIMEOUT`; timeout x10; readiness with both timeout arguments removed, only the connect timeout removed or set to 20 s, only the statement timeout removed or set to 20000 ms; the same wrong connect timeout through HTTP; plus the previously accepted protections (UTC initialisation, administrative re-verification, re-verification before reset, marker bypass, the CLI hyphen defect, token disclosure, JSON stdout contamination). Two of these runs (removing the `current_user` check, and removing the re-verification before reset) also produced one test *error* rather than a failure: with the guard no longer refusing, the destructive statement reached PostgreSQL and was rejected for permissions; the other tests in the same runs failed on their intended assertions. The reviewer's "remove `connect_timeout` from the DSN" mutation is no longer meaningful, because that parameter was ineffective and is gone; removing the effective setting is detected. A mutation run on the original DSN-only code is the unmodified-code failure described above, not a mutation.
+
+**Not completed, and why.** In the mutation harness my first and last baselines failed two isolation tests because the harness mounts the whole copy, which those tests correctly detect; this is a harness artifact. I started a clean complete-suite baseline on the copy and then stopped it, because I was told mid-task to leave running tests to the user. After that instruction I ran no further tests. Not run by the agent: that baseline, and any run after the final documentation edits (which touch no test or source code). `git diff --check main..HEAD` was checked before the last documentation commit.
+
+**Remaining limitations.** The reviewer has not run the new tests or mutations. The timing tests use wide bounds (for example below 6 s for a 2 s timeout) and depend on a loopback fixture; a very slow host could make the lower bounds flaky. The first full run is slow when the database server is cold. The statement-timeout wiring is verified by observing the session initialisation, and real PostgreSQL enforcement of the setting only at the factory level, not through the HTTP path. All earlier limitations stand.
