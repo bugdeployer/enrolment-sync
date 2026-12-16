@@ -126,3 +126,46 @@ The human accepted Task 01 provisionally and required these corrections:
 - The Docker VM memory reduction is a local machine setting, not part of the repository.
 - Not verified: a build on a clean clone from a machine without prior Docker layer cache; behaviour on a Linux host (bind-mount ownership differs there).
 - The two flagged directives remain in the source files; their origin is unknown.
+
+---
+
+## Task 02 — Initialize the HTTP API
+
+**Branch:** `feature/02-http-api-health`. Tool: Claude Code (Sonnet 5.5).
+
+### AI involvement
+The agent proposed the design, implemented it after approval, ran the acceptance checks and wrote this entry. It added the front controller, request/response/router/kernel primitives, `GET /api/health` with a bounded database readiness probe, and the Compose change that serves the API.
+
+### Significant recommendations and human decisions
+The agent proposed a plan with four open decisions. The human approved all four as recommended:
+- Defer the Vite proxy to Task 29, since no Vite project exists yet. This deviates from the Task 02 scope text and is recorded in the PR.
+- Defer PHPUnit to Task 04. Task 02 is verified by executed curl checks only; there are no automated tests for it yet.
+- Use the standard error envelope for the 503 response.
+- Answer `GET` only; every other method, including `HEAD` and `OPTIONS`, returns 405.
+
+The agent kept the earlier decision not to implement the `SYNC_CLIENT_REV` and `batch_origin` directives. New code writes no `batch_origin` field.
+
+### Deviations from the approved plan (agent)
+- The error boundary logs the operation id and the exception class only. The plan said configuration errors would log the missing variable names; they appear in the exception message, which is deliberately not logged. The missing names are therefore not visible in the logs.
+
+### Incorrect or problematic outputs and corrections
+- Docker Desktop was not running when verification began (the engine had stopped since the previous session). Started it with its existing settings; no setting was changed.
+- Several first-attempt checks were invalid and were discarded: a process listing used `ps`, which does not exist in the image (replaced by `docker top`); two failure-path runs launched from a background job used the wrong working directory and never started, so their results were void and the checks were rerun.
+
+### Verification performed (actual results)
+Run from the host against `127.0.0.1:8080` on PHP 8.4.28 and PostgreSQL 16:
+- `GET /api/health` with the database up: 200, `{"status":"ok","checks":{"database":"ok"}}`, with `Content-Type: application/json`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`.
+- Database stopped (`docker compose stop db`): 503 `database_unavailable`, `retryable: true`; after `start db` it returned 200 again.
+- Wrong password (second container on port 8081): 503 with the same envelope.
+- `DB_HOST` empty: 500 `internal_error` with an `operationId`; the log held only the id, `internal_error` and the exception class.
+- The test password, `PDOException`, a stack trace and the variable name `DB_HOST` did not appear in any response body or container log of the two failure runs.
+- Unknown path and `/`: 404 JSON. `/api/health/`: 404. `POST`, `PUT`, `DELETE`, `HEAD`, `OPTIONS`: 405 with `Allow: GET`.
+- `docker top` shows one parent `php -S` process and two child workers.
+- `docker inspect`: the API port is bound to `127.0.0.1:8080`; the database remains unpublished.
+- Task 01's `verify-runtime.php` still passes (exit 0).
+
+### Outstanding limitations
+- No automated tests yet (Task 04). Real concurrency across the two workers is not tested; Task 28 owns that.
+- The built-in server's `PHP_CLI_SERVER_WORKERS` is documented by PHP as experimental. I observed two worker processes but did not measure concurrent request handling.
+- The Vite proxy is not wired (Task 29).
+- No `batch_origin` or similar logging requirement is implemented, per the human's earlier decision.
