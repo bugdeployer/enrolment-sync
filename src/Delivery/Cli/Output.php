@@ -12,10 +12,15 @@ use TypeError;
  * The only place the CLI writes to stdout and stderr, keeping the two strictly
  * separate. stdout writes are checked and complete or throw; stderr writes are
  * best effort so error reporting can never fail recursively.
+ *
+ * Partial writes are continued. A write that makes no progress is retried after
+ * waiting for the stream to become writable, and abandoned after repeated
+ * waits (about five seconds) without any progress.
  */
 final class Output
 {
-    private const MAX_CONSECUTIVE_STALLS = 3;
+    private const MAX_CONSECUTIVE_STALLS = 5;
+    private const STALL_WAIT_SECONDS = 1;
 
     /**
      * @param resource $stdout
@@ -30,26 +35,44 @@ final class Output
      */
     public function out(string $data): void
     {
+        $this->writeAll($this->stdout, $data);
+    }
+
+    /** Best effort: failures to write diagnostics are ignored. */
+    public function err(string $data): void
+    {
+        try {
+            $this->writeAll($this->stderr, $data);
+        } catch (Throwable) {
+            // stderr itself is unavailable; there is nowhere left to report to.
+        }
+    }
+
+    /**
+     * @param resource $stream
+     * @throws OutputException
+     */
+    private function writeAll($stream, string $data): void
+    {
         $length = strlen($data);
         $offset = 0;
         $stalls = 0;
 
         while ($offset < $length) {
             try {
-                $written = fwrite($this->stdout, substr($data, $offset));
+                $written = fwrite($stream, substr($data, $offset));
             } catch (ErrorException | TypeError) {
-                throw new OutputException('Standard output could not be written.');
+                throw new OutputException('The output stream could not be written.');
             }
 
             if ($written === false) {
-                throw new OutputException('Standard output could not be written.');
+                throw new OutputException('The output stream could not be written.');
             }
             if ($written === 0) {
-                // A partial write is continued; repeated zero-byte writes mean no progress.
                 if (++$stalls >= self::MAX_CONSECUTIVE_STALLS) {
-                    throw new OutputException('Standard output made no progress.');
+                    throw new OutputException('The output stream made no progress.');
                 }
-                usleep(1000);
+                $this->waitUntilWritable($stream);
                 continue;
             }
 
@@ -58,30 +81,21 @@ final class Output
         }
     }
 
-    /** Best effort: failures to write diagnostics are ignored. */
-    public function err(string $data): void
+    /**
+     * @param resource $stream
+     */
+    private function waitUntilWritable($stream): void
     {
         try {
-            $length = strlen($data);
-            $offset = 0;
-            $stalls = 0;
-            while ($offset < $length) {
-                $written = fwrite($this->stderr, substr($data, $offset));
-                if ($written === false) {
-                    return;
-                }
-                if ($written === 0) {
-                    if (++$stalls >= self::MAX_CONSECUTIVE_STALLS) {
-                        return;
-                    }
-                    usleep(1000);
-                    continue;
-                }
-                $stalls = 0;
-                $offset += $written;
+            $read = null;
+            $write = [$stream];
+            $except = null;
+            if (stream_select($read, $write, $except, self::STALL_WAIT_SECONDS) === false) {
+                usleep(1000);
             }
         } catch (Throwable) {
-            // stderr itself is unavailable; there is nowhere left to report to.
+            // Streams that cannot be select()ed fall back to a short pause.
+            usleep(1000);
         }
     }
 }
