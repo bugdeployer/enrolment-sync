@@ -17,7 +17,8 @@ final class UsageException extends RuntimeException
 {
     public static function unknownCommand(string $name): self
     {
-        return new self(sprintf("Unknown command '%s'.", self::safeName($name)));
+        // Anything after '=' could be a value, so only the leading name is reported.
+        return new self(sprintf("Unknown command '%s'.", self::safeName(explode('=', $name, 2)[0])));
     }
 
     public static function unknownOption(string $argument): self
