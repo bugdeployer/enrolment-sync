@@ -115,3 +115,49 @@ In the PHP 8.4.28 container (full tables in the scenarios document):
 
 ### Limitations
 A blocking `fwrite()` to a stalled reader is not bounded in time (documented in `Output`; to be revisited with streamed import results), and the slow and stuck reader checks cover non-blocking streams only. A PHP fatal exits with PHP's own code 255 and cannot be intercepted; memory exhaustion, hard termination and failures after output has begun are unrecoverable, and earlier output cannot be recalled. No PHPUnit tests yet (Task 04); the stuck and slow reader timings are environment-dependent. File checks and the shebang path were not implemented or tested.
+
+---
+
+## Task 04 — Test infrastructure and database connection
+
+**Branch:** `feat/04-test-infrastructure`. Tool: Claude Code (Sonnet 5.5).
+
+### AI involvement
+The agent proposed the plan, implemented the approved scope, ran every check reported below and wrote this entry. No other party executed these tests: the review of the proposal was a review of the plan document only, and no independent execution of the tests, mutation checks or isolation probes is claimed.
+
+### Proposal review and approved decisions
+I approved the agent's proposal (disposable `db-test` service, plain `ConnectionFactory`, `Composition` replacing `bootstrap.php`, PHPUnit as the only new direct dependency, real `php -S` HTTP tests, `Output` tunables, `zend.exception_ignore_args`, the blocking-write limitation kept documented) and required these changes before implementation:
+- Put `test` and `db-test` on a dedicated network separate from the application's, with no inherited application credentials; account for dependency installation without giving the runner external connectivity. The agent's proposal had not isolated the runner's network.
+- The guard must verify the connected database, the expected user and a persisted database-level marker on the same connection, through `pg_db_role_setting`, not `current_setting()` alone, because a session `SET` can shadow it; reject missing, wrong, ambiguous or inconsistent markers; fail closed; re-verify immediately before destructive operations. The agent's proposal described the marker check in terms of the session-visible value, which was the weakness.
+- Do not assume `docker compose run` recreates `db-test`: tests must be deterministic when the database keeps running; demonstrate two consecutive runs and a unit-only command that starts no PostgreSQL.
+- Verify in an isolated Compose project and mutate a disposable copy; never stop, restart or reconfigure the application services or volumes.
+- Correct documentation drift (README, plan status, Task 02 and Task 29 Vite proxy wording, Task 03 merge state) in a dedicated commit. Scope limits: no schema, CSV, import logic, locking or frontend.
+
+### Implementation (what was built)
+`ConnectionFactory` (independent non-persistent connections, UTC session, optional statement timeout, validated timeouts, generic `DatabaseConnectionException` with no chained driver error); the readiness probe keeps its 2 s limits; `Composition` builds the HTTP kernel and CLI application; `public/index.php` has a hand-written safe 500 for bootstrap failures; `Output` accepts validated stall tunables; `TestDatabaseGuard`, `TestDatabase`, `ScratchDatabases` and the other test support classes live only under `tests/`. PHPUnit `13.5.2` is the only new direct dependency (27 dev packages in the lock, none at runtime).
+
+Deviations and additions: no Composer test scripts (the Compose commands are the documented interface); `bootstrap.php` is replaced by `src/Bootstrap/Composition.php` and the architecture layout was updated; a `.gitattributes` keeps `*.sh` and `bin/sync` on LF endings (the marker script is bind-mounted into Linux, and a CRLF checkout on Windows would break it), which was not in the proposal; `index.php` duplicates the error-envelope shape by hand because the application classes may be unavailable when bootstrap fails.
+
+### Incorrect or problematic outputs and corrections
+- Four tests failed on the first unit run: PHPUnit lowers `error_reporting()` to 245 while a test runs, which masked warnings from my handler, so the handler correctly deferred. Diagnosed with a temporary debug test (removed); the affected tests now set `E_ALL` and restore it. This was a test assumption, not a production defect.
+- An integration test expected SQLSTATE `28P01` for a wrong password; PDO reports `08006` (connection failure). The test asserts a well-formed SQLSTATE instead of guessing the mapping.
+- The existing `vendor` volume had an autoloader generated before `autoload-dev` existed, so test support classes were not found; fixed with `composer dump-autoload`, and a fresh `composer install` from the lock file was verified separately.
+- My first commit grouping failed (`git add` on a deleted file aborted) and produced a commit that removed `bootstrap.php` while the entry points still needed it. I caught it by inspecting commit contents before pushing and rebuilt the local history into coherent commits.
+- Verification harness mistakes, fixed: PowerShell quoting broke two isolation probes (moved to a script file), the mutation script first printed nothing (a read-only mountpoint was missing and `--no-colors` is not a PHPUnit 13 option), and the shell tooling blocked a PowerShell line containing `docker compose ... rm`, so that documented command was run from the Bash tool.
+
+### Verification (actual results)
+All runs were in Docker Compose projects `enrolsync-t04` and `enrolsync-t04b` (isolated from the application's `enrolment-sync` project); PHP 8.4.28, PostgreSQL 16.16, PHPUnit 13.5.2. The exact documented commands were run with the project name set; they were not run in the default project, to leave the running application stack alone.
+- **Counts:** unit 85 tests / 255 assertions, integration 38 / 91, contract 70 / 308; total 193 tests, 654 assertions, all passing.
+- **Clean inputs:** fresh `vendor` volume, `composer install` from the lock file, unit-only run with `--no-deps` (85 pass) left no PostgreSQL container created; two consecutive full runs passed (193) with `db-test` kept running and no manual cleanup; after removing `db-test`, a further full run on a fresh database passed.
+- **Isolation:** the runner's database variables point only to `db-test`; `db` is not resolvable; external connectivity (1.1.1.1:53) and `host.docker.internal:5432` are unreachable; the test network is `Internal=true`; `db-test` has empty `PortBindings` and tmpfs storage; the source mount is read-only (`touch` fails); `docker compose config --services` without the profile lists only `db`, `api`, `web`.
+- **Application stack untouched:** `api`, `db` and `web` were not stopped or restarted (uptimes continued); read-only queries on the application database show databases `postgres` and `sync`, 0 tables in `public`, and 0 test markers.
+- **Guard refusals (integration tests):** missing or empty configuration (each variable) and no fallback to `DB_*`; wrong database identity; wrong user; missing, incorrect and ambiguous markers; a session-level marker on an unmarked database; a conflicting session marker; a broken connection (fail closed); reset refused after the session marker is tampered with, with sentinel data intact; sentinel data in the unmarked scratch database also intact.
+- **Mutation checks** (on a `git archive` copy of the committed tree; the baseline passed before and after): M1 option-like separated values (3 failures in unit, 3 in contract); M2 sensitive token disclosure (7 unit and 8+ contract failures); M3 JSON stdout contamination (5 contract and 2 unit failures); M4 marker bypass via session marker (1 failure); M5 no re-verification before reset (1 failure); M6 unsafe database-failure handling (1 error, 2 failures). Every mutation was detected.
+- **Regression of earlier tasks:** health 200, 404 and 405, the 503 and 500 paths, and the CLI scenarios of Task 03 are now automated and pass.
+
+### Outstanding limitations
+- Inside the disposable server, tests connect as the PostgreSQL bootstrap superuser; a non-superuser test role is deferred.
+- The documented blocking-write limitation of `Output` is not tested (a test would hang). Timing-related tests use generous margins; the unreachable-address test is bounded by a wide margin and does not claim an absolute connect timeout.
+- HTTP wire tests use a single-worker `php -S` server; worker concurrency is Task 28. The `/dev/full` test is skipped on platforms without it.
+- The test runner needs the `vendor` volume installed beforehand through the `api` service. In the user's own default project that volume was not modified by this task.
+- `db-test` data is lost when its container is removed (by design).
