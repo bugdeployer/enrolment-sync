@@ -97,6 +97,8 @@ services:
       - ./phpunit.xml.dist:/app/phpunit.xml.dist:ro
       - vendor:/app/vendor:ro
     environment:
+      # Explicit marker: tests that verify the runner itself must run (not skip) when it is set.
+      TEST_RUNNER: compose-test-runner
       TEST_DB_HOST: db-test
       TEST_DB_PORT: "5432"
       TEST_DB_NAME: ${TEST_DB_NAME:-sync_test}
