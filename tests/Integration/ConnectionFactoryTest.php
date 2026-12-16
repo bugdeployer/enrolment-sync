@@ -126,16 +126,15 @@ final class ConnectionFactoryTest extends IntegrationTestCase
         }
     }
 
-    public function testConnectingToAnUnreachableAddressEndsWithinAGenerousMargin(): void
+    public function testAnUnreachableAddressIsAGenericFailureWithoutDisclosure(): void
     {
-        // Not an absolute guarantee (see ConnectionFactory); the margin is deliberately wide.
-        $started = microtime(true);
-
+        // This is safe-failure coverage only. Inside a container network the failure can be immediate
+        // (no route), so it says nothing about timeout enforcement; that is ConnectTimeoutEnforcementTest.
         try {
             $this->factory()->connect($this->settings(['DB_HOST' => '10.255.255.1']), 2);
             self::fail('The connection should have failed.');
-        } catch (DatabaseConnectionException) {
-            self::assertLessThan(15.0, microtime(true) - $started);
+        } catch (DatabaseConnectionException $e) {
+            $this->assertNoDisclosure($e);
         }
     }
 

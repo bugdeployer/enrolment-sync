@@ -15,10 +15,18 @@ use PDOException;
  * transactions and concurrent operations on separate connections.
  *
  * Sessions are initialised with the UTC time zone and, optionally, a statement
- * timeout. The connect timeout is a libpq setting that bounds the connection
- * attempt; it is not an absolute wall-clock guarantee under every network
- * failure (for example repeated DNS or address attempts). libpq treats values
- * below two seconds as two.
+ * timeout.
+ *
+ * The connect timeout is applied through PDO::ATTR_TIMEOUT, which is the timer
+ * pdo_pgsql actually uses while it establishes the connection. The DSN
+ * parameter `connect_timeout` is NOT enforced by pdo_pgsql: against a server
+ * that accepts the connection and then says nothing, an attempt with
+ * `connect_timeout=2` in the DSN kept waiting for the server (measured: 14 s
+ * until the server closed), while ATTR_TIMEOUT=2 ended it after 2 s. The
+ * timeout bounds the connection attempt (TCP connect, SSL negotiation, startup
+ * messages); it does not bound a statement (see the statement timeout) or an
+ * established connection that later stalls, and it is not a wall-clock
+ * guarantee for the whole request.
  */
 final class ConnectionFactory
 {
@@ -45,15 +53,18 @@ final class ConnectionFactory
         try {
             $pdo = new PDO(
                 sprintf(
-                    'pgsql:host=%s;port=%s;dbname=%s;connect_timeout=%d',
+                    'pgsql:host=%s;port=%s;dbname=%s',
                     $settings->host,
                     $settings->port,
-                    $settings->name,
-                    $connectTimeoutSeconds
+                    $settings->name
                 ),
                 $settings->user,
                 $settings->password,
-                [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_PERSISTENT => false]
+                [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    PDO::ATTR_PERSISTENT => false,
+                    PDO::ATTR_TIMEOUT => $connectTimeoutSeconds,
+                ]
             );
 
             $initialisation = "SET TIME ZONE 'UTC'";
