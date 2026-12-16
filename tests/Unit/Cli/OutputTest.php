@@ -40,9 +40,9 @@ final class OutputTest extends TestCase
         $closed = fopen('php://memory', 'w');
         fclose($closed);
 
-        (new Output(fopen('php://memory', 'w'), $closed))->err('lost diagnostic');
+        $this->expectNotToPerformAssertions();
 
-        $this->addToAssertionCount(1);
+        (new Output(fopen('php://memory', 'w'), $closed))->err('lost diagnostic');
     }
 
     public function testPartialWritesToASlowNonBlockingReaderAreContinuedUntilComplete(): void

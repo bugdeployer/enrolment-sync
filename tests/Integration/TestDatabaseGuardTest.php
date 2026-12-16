@@ -7,6 +7,7 @@ namespace EnrolmentSync\Tests\Integration;
 use EnrolmentSync\Infrastructure\Database\ConnectionFactory;
 use EnrolmentSync\Tests\Support\IntegrationTestCase;
 use EnrolmentSync\Tests\Support\ScratchDatabases;
+use EnrolmentSync\Tests\Support\ScratchRoles;
 use EnrolmentSync\Tests\Support\TestDatabase;
 use EnrolmentSync\Tests\Support\TestDatabaseConfig;
 use EnrolmentSync\Tests\Support\TestDatabaseGuard;
@@ -107,7 +108,11 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
         $database = TestDatabase::open($this->config);
         $database->reset();
 
-        $this->addToAssertionCount(1);
+        self::assertSame(
+            ['current' => $this->config->user, 'session' => $this->config->user],
+            ScratchRoles::identities($database->pdo()),
+            'the accepted connection has the expected identities'
+        );
     }
 
     // --- refusals ------------------------------------------------------------------------
@@ -115,6 +120,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
     public function testWrongConnectedDatabaseIdentityIsRefused(): void
     {
         $this->expectException(TestDatabaseRefused::class);
+        $this->expectExceptionMessage('Connected to an unexpected database.');
 
         TestDatabase::adopt($this->raw(), $this->config->withName('some_other_database'));
     }
@@ -122,6 +128,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
     public function testWrongConnectedUserIsRefused(): void
     {
         $this->expectException(TestDatabaseRefused::class);
+        $this->expectExceptionMessage('The current database user is unexpected.');
 
         TestDatabase::adopt($this->raw(), $this->config->withUser('some_other_user'));
     }
@@ -183,7 +190,8 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
     {
         $victim = $this->raw();
         $victimPid = (int) $victim->query('SELECT pg_backend_pid()')->fetchColumn();
-        $this->database->pdo()->exec('SELECT pg_terminate_backend(' . $victimPid . ')');
+        // Precondition: the victim's backend really was terminated, so refusal below is caused by the failed query.
+        self::assertTrue((bool) $this->database->pdo()->query('SELECT pg_terminate_backend(' . $victimPid . ')')->fetchColumn());
         usleep(200_000);
 
         $this->expectException(TestDatabaseRefused::class);
@@ -204,8 +212,8 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
         try {
             $database->reset();
             self::fail('Reset must be refused after re-verification fails.');
-        } catch (TestDatabaseRefused) {
-            // expected
+        } catch (TestDatabaseRefused $e) {
+            self::assertSame('The session test marker differs from the persisted marker.', $e->getMessage());
         }
 
         $this->assertSentinelIntact($this->database->pdo(), 7);

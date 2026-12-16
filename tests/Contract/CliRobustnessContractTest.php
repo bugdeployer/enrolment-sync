@@ -141,9 +141,8 @@ final class CliRobustnessContractTest extends TestCase
         $result = $this->runner->run([PHP_BINARY, '-d', 'auto_prepend_file=' . $dir . '/fatal.php', 'bin/sync', '--help']);
 
         self::assertSame('', $result->stdout);
-        self::assertNotSame(0, $result->exitCode);
+        self::assertSame(255, $result->exitCode, 'a PHP fatal keeps its own exit code and cannot be intercepted');
         self::assertStringContainsString('Parse error', $result->stderr);
-        self::assertNotSame(1, $result->exitCode, 'a PHP fatal keeps its own exit code and cannot be intercepted');
     }
 
     public function testF2AWarningRaisedBeforeTheHandlerExistsGoesToStderrOnly(): void

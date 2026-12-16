@@ -50,12 +50,17 @@ final class PlaceholderCommandsTest extends TestCase
 
     public function testCreateSchemaRejectsAnyArgument(): void
     {
-        foreach ([['--file', 'x.csv'], ['extra'], ['--secret-token=abc123']] as $arguments) {
+        $expected = [
+            [['--file', 'x.csv'], 'Unknown option.'],
+            [['extra'], 'Unexpected argument.'],
+            [['--secret-token=abc123'], 'Unknown option.'],
+        ];
+        foreach ($expected as [$arguments, $message]) {
             try {
                 $this->invoke(new CreateSchemaCommand(), $arguments);
                 self::fail('A usage error was expected.');
             } catch (UsageException $e) {
-                self::assertStringNotContainsString('abc123', $e->getMessage());
+                self::assertSame($message, $e->getMessage());
             }
         }
     }
