@@ -1,8 +1,16 @@
 # Task 03 — CLI verification scenarios
 
-Executed on 2026-12-16 inside the project's `api` container (PHP 8.4.28, `memory_limit=128M`) against branch `feat/03-cli-initialization`. Task 04 must turn these scenarios into automated regression tests (PHPUnit contract tests that run `php bin/sync` as a subprocess, plus in-process tests for `ImportOptions`, `Output` and `Application`).
+Executed on 2026-12-16 inside the project's `api` container (PHP 8.4.28, `memory_limit=128M`) against branch `feat/03-cli-initialization`. The original run was followed by a second run after the review corrections described below; all results in this document are from the second run. Task 04 must turn these scenarios into automated regression tests (PHPUnit contract tests that run `php bin/sync` as a subprocess, plus in-process tests for `ImportOptions`, `Output` and `Application`).
 
 Exit codes: 0 completed (including rejected rows), 2 invalid invocation, 1 any other failure. A valid invocation with a missing, inaccessible or malformed input file is exit 1, not 2; file access is not checked yet (the intake tasks own it), so `import --file /nonexistent/missing.csv` currently reports `not_implemented` (case R9).
+
+## Review findings and corrections
+
+The Task 03 review (PR #2) raised three findings:
+
+1. **Option-like separated values.** `import --file -x` was accepted as a filename because only values beginning with `--` were rejected. Now any separated value beginning with `-` is treated as a missing value, including a lone `-` (standard input is not supported). A path beginning with a hyphen is supplied as `--file=-x.csv` or `--file ./-x.csv` (cases V1–V6).
+2. **Echoed unrecognised tokens.** Sanitising unknown command and option names does not guarantee a secret is removed. Unknown-command and unknown-option messages are now the generic `Unknown command.` and `Unknown option.`; known option names may still appear in validation messages (cases K1–K9 and U12–U26). The earlier `SECRETCMD=abc` fix is superseded by this change.
+3. **Blocking writes.** `Output` bounds consecutive zero-progress writes, not the duration of one blocking `fwrite()`. The slow-reader and stuck-reader checks in section 4 use non-blocking streams only; section 4b shows that a blocking stream with a stalled reader is not bounded. This is documented in the `Output` class comment and deliberately not fixed now; revisit when streamed import results are implemented.
 
 ## How to run
 
@@ -13,11 +21,12 @@ docker compose run --rm --no-deps -v "${SCRATCH}:/scratch:ro" api sh /scratch/ca
 docker compose run --rm --no-deps -v "${SCRATCH}:/scratch:ro" api php /scratch/parser.php
 docker compose run --rm --no-deps -v "${SCRATCH}:/scratch:ro" api sh /scratch/faultloop.sh
 docker compose run --rm --no-deps -v "${SCRATCH}:/scratch:ro" api php /scratch/output.php
+docker compose run --rm --no-deps -v "${SCRATCH}:/scratch:ro" api sh -c "timeout 6 php /scratch/blocking.php; echo exit=$?"
 ```
 
 ## 1. Command-line scenarios (`cases.sh`)
 
-Expected: `R*` exit 1 with stdout empty and `not_implemented` on stderr; `H*` exit 0 with usage on stdout and empty stderr; `U*` exit 2 with stdout empty and a `usage_error` on stderr that never echoes argument values; `E*` and `B*` as described below. Observed results:
+Expected: `R*` exit 1 with stdout empty and `not_implemented` on stderr; `H*` exit 0 with usage on stdout and empty stderr; `U*` exit 2 with stdout empty and a `usage_error` on stderr; `V1`, `V2`, `V5` exit 2 and `V3`, `V4`, `V6` exit 1 `not_implemented`; `K*` exit 2 with `secret echoed` = none; `E*` and `B*` as described below. All rows matched these expectations.
 
 | id | arguments | exit | stdout bytes | stderr (first line) |
 |---|---|---|---|---|
@@ -33,7 +42,7 @@ Expected: `R*` exit 1 with stdout empty and `not_implemented` on stderr; `H*` ex
 | H1 | `--help` | 0 | 384 |  |
 | H2 | `-h` | 0 | 384 |  |
 | U01 | `` | 2 | 0 | sync: error [usage_error]: Missing command. |
-| U02 | `frobnicate` | 2 | 0 | sync: error [usage_error]: Unknown command 'frobnicate'. |
+| U02 | `frobnicate` | 2 | 0 | sync: error [usage_error]: Unknown command. |
 | U03 | `import` | 2 | 0 | sync: error [usage_error]: Option --file is required. |
 | U04 | `import --dry-run` | 2 | 0 | sync: error [usage_error]: Option --file is required. |
 | U05 | `import --file` | 2 | 0 | sync: error [usage_error]: Option --file requires a value. |
@@ -43,21 +52,40 @@ Expected: `R*` exit 1 with stdout empty and `not_implemented` on stderr; `H*` ex
 | U09 | `import --file sample/enrolments_sample.csv --format=JSON` | 2 | 0 | sync: error [usage_error]: Unsupported format. Use one of: json, text. |
 | U10 | `import --file sample/enrolments_sample.csv --format` | 2 | 0 | sync: error [usage_error]: Option --format requires a value. |
 | U11 | `import --file sample/enrolments_sample.csv --format=` | 2 | 0 | sync: error [usage_error]: Option --format requires a value. |
-| U12 | `import --file sample/enrolments_sample.csv --verbose` | 2 | 0 | sync: error [usage_error]: Unknown option '--verbose'. |
-| U13 | `import --file sample/enrolments_sample.csv -x` | 2 | 0 | sync: error [usage_error]: Unknown option '-x'. |
+| U12 | `import --file sample/enrolments_sample.csv --verbose` | 2 | 0 | sync: error [usage_error]: Unknown option. |
+| U13 | `import --file sample/enrolments_sample.csv -x` | 2 | 0 | sync: error [usage_error]: Unknown option. |
 | U14 | `import --file sample/enrolments_sample.csv --dry-run=1` | 2 | 0 | sync: error [usage_error]: Option --dry-run does not take a value. |
 | U15 | `import --file sample/enrolments_sample.csv --file sample/enrolments_sample.csv` | 2 | 0 | sync: error [usage_error]: Option --file was given more than once. |
 | U16 | `import --file sample/enrolments_sample.csv --dry-run --dry-run` | 2 | 0 | sync: error [usage_error]: Option --dry-run was given more than once. |
 | U17 | `import --file sample/enrolments_sample.csv --format=json --format=text` | 2 | 0 | sync: error [usage_error]: Option --format was given more than once. |
 | U18 | `import --file sample/enrolments_sample.csv --format=json --format=json` | 2 | 0 | sync: error [usage_error]: Option --format was given more than once. |
 | U19 | `import --file sample/enrolments_sample.csv extra` | 2 | 0 | sync: error [usage_error]: Unexpected argument. |
-| U20 | `import --file sample/enrolments_sample.csv --` | 2 | 0 | sync: error [usage_error]: Unknown option '--'. |
-| U21 | `create-schema --file sample/enrolments_sample.csv` | 2 | 0 | sync: error [usage_error]: Unknown option '--file'. |
+| U20 | `import --file sample/enrolments_sample.csv --` | 2 | 0 | sync: error [usage_error]: Unknown option. |
+| U21 | `create-schema --file sample/enrolments_sample.csv` | 2 | 0 | sync: error [usage_error]: Unknown option. |
 | U22 | `create-schema extra` | 2 | 0 | sync: error [usage_error]: Unexpected argument. |
 | U23 | `--help extra` | 2 | 0 | sync: error [usage_error]: Help does not accept additional arguments. |
-| U24 | `import --help` | 2 | 0 | sync: error [usage_error]: Unknown option '--help'. |
-| U25 | `import --file sample/enrolments_sample.csv --token=SECRETVALUE123` | 2 | 0 | sync: error [usage_error]: Unknown option '--token'. |
-| U26 | `SECRETCMD=abc` | 2 | 0 | sync: error [usage_error]: Unknown command 'SECRETCMD'. |
+| U24 | `import --help` | 2 | 0 | sync: error [usage_error]: Unknown option. |
+| U25 | `import --file sample/enrolments_sample.csv --token=SECRETVALUE123` | 2 | 0 | sync: error [usage_error]: Unknown option. |
+| U26 | `SECRETCMD=abc` | 2 | 0 | sync: error [usage_error]: Unknown command. |
+| V1 | `import --file -x` | 2 | 0 | sync: error [usage_error]: Option --file requires a value. |
+| V2 | `import --file -` | 2 | 0 | sync: error [usage_error]: Option --file requires a value. |
+| V3 | `import --file=-x.csv` | 1 | 0 | sync: error [not_implemented]: The 'import' command is not implemented yet. |
+| V4 | `import --file ./-x.csv` | 1 | 0 | sync: error [not_implemented]: The 'import' command is not implemented yet. |
+| V5 | `import --file sample/enrolments_sample.csv --format -x` | 2 | 0 | sync: error [usage_error]: Option --format requires a value. |
+| V6 | `import --file=-` | 1 | 0 | sync: error [not_implemented]: The 'import' command is not implemented yet. |
+
+| id | arguments | exit | stdout bytes | stderr (first line) | secret echoed |
+|---|---|---|---|---|---|
+| K1 | `SECRETCMD` | 2 | 0 | sync: error [usage_error]: Unknown command. | none |
+| K2 | `SECRETCMD=abc123` | 2 | 0 | sync: error [usage_error]: Unknown command. | none |
+| K3 | `import --file sample/enrolments_sample.csv --secret-token` | 2 | 0 | sync: error [usage_error]: Unknown option. | none |
+| K4 | `import --file sample/enrolments_sample.csv --secret-token=abc123` | 2 | 0 | sync: error [usage_error]: Unknown option. | none |
+| K5 | `import --file sample/enrolments_sample.csv -sSECRETVAL` | 2 | 0 | sync: error [usage_error]: Unknown option. | none |
+| K6 | `import --file sample/enrolments_sample.csv SECRETARG` | 2 | 0 | sync: error [usage_error]: Unexpected argument. | none |
+| K7 | `create-schema --secret-token=abc123` | 2 | 0 | sync: error [usage_error]: Unknown option. | none |
+| K8 | `create-schema SECRETARG` | 2 | 0 | sync: error [usage_error]: Unexpected argument. | none |
+| K9 | `import --file sample/enrolments_sample.csv --password=hunter2` | 2 | 0 | sync: error [usage_error]: Unknown option. | none |
+
 | E1 | `--help` with stdout to /dev/full | 1 | n/a | sync: error [output_failed]: Output could not be written completely. |
 | E2 | `` (no command) with stderr closed | 2 | 0 | (stderr closed) |
 | E3 | `import --file x` with stderr closed | 1 | 0 | (stderr closed) |
@@ -69,7 +97,8 @@ B2 leak check (secret/path in stderr): none
 | F2 | warning via auto_prepend_file | 0 | stdout starts: Usage: | PHP Warning:  Undefined variable $undefinedBeforeHandler in /tmp/warn.php on lin |
 
 Notes on specific rows:
-- `U25` and `U26`: values such as `--token=SECRETVALUE123` and `SECRETCMD=abc` are never echoed; only the part before `=` is. `U26` first reported `SECRETCMDabc` (the characters after `=` survived sanitising); fixed in commit `fix: omit value part of unknown command names from usage errors` and re-run.
+- `U25`, `U26`, `K1`–`K9`: secret-looking tokens (`SECRETCMD`, `--secret-token=abc123`, `-sSECRETVAL`, `--password=hunter2`, positional `SECRETARG`) never appear in stderr, with or without `=`, for `import` and `create-schema`.
+- `V1`, `V2`, `V5`: a separated value beginning with `-` is rejected. `V3`, `V4`, `V6`: the `=` form and a `./` path are accepted (they reach the placeholder). `--file=-` is accepted as the literal file name `-`.
 - `E1`/`E4`: a failed or closed stdout is exit 1 with `output_failed` on stderr. Output already written before the failure cannot be recalled.
 - `E2`/`E3`: with stderr closed the exit codes are unchanged (2 and 1) and nothing fails recursively.
 - `B1`/`B2`: failures before the application exists exit 1 with `bootstrap_failed`, empty stdout, and no exception message, path or secret.
@@ -86,7 +115,7 @@ Notes on specific rows:
 --format=text --file a.csv                    => file=a.csv dry_run=false format=text
 --dry-run --file=a=b.csv                      => file=a=b.csv dry_run=true format=text
 --file a.csv --format=json --dry-run          => file=a.csv dry_run=true format=json
---file -                                      => file=- dry_run=false format=text
+--file -                                      => usage: Option --file requires a value.
 (no args)                                     => usage: Option --file is required.
 --file --format=json                          => usage: Option --file requires a value.
 --file                                        => usage: Option --file requires a value.
@@ -96,9 +125,15 @@ Notes on specific rows:
 --file a.csv --file b.csv                     => usage: Option --file was given more than once.
 --file a.csv --format=json --format=text      => usage: Option --format was given more than once.
 --file a.csv --dry-run=yes                    => usage: Option --dry-run does not take a value.
---file a.csv -x                               => usage: Unknown option '-x'.
+--file a.csv -x                               => usage: Unknown option.
 --file a.csv pos                              => usage: Unexpected argument.
---file a.csv --password=hunter2               => usage: Unknown option '--password'.
+--file a.csv --password=hunter2               => usage: Unknown option.
+--file -x                                     => usage: Option --file requires a value.
+--file -                                      => usage: Option --file requires a value.
+--file=-x.csv                                 => file=-x.csv dry_run=false format=text
+--file ./-x.csv                               => file=./-x.csv dry_run=false format=text
+--file=-                                      => file=- dry_run=false format=text
+--file a.csv --format -x                      => usage: Option --format requires a value.
 ```
 
 Default format is `text`; `--dry-run` defaults to false. Left-to-right validation: the first problem in argument order is reported, then a missing `--file`.
@@ -109,36 +144,48 @@ Commands injected through the `Application` constructor raise a warning, a notic
 
 | command | exit | stdout | stderr (first line) |
 |---|---|---|---|
-| warning | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=abf4a35589c2b7de exception=ErrorException |
-| notice | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=6cb9cd4c858caad9 exception=ErrorException |
-| deprecated | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=389508a5b4507f8b exception=ErrorException |
-| throw | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=35b367010468205c exception=RuntimeException |
-| typeerror | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=11ed9e1e5fcc7452 exception=TypeError |
+| warning | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=35cd9f31faaa2645 exception=ErrorException |
+| notice | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=07ab94ded7315a3e exception=ErrorException |
+| deprecated | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=26a41f0851fe1308 exception=ErrorException |
+| throw | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=4944c444a1ae61b2 exception=RuntimeException |
+| typeerror | 1 | `` | sync: error [internal_error]: An unexpected error occurred. operation=19dd78f0ee5da724 exception=TypeError |
 | suppressed | 0 | `{"rows":[]}` |  |
 | ok | 0 | `{"rows":[]}` |  |
 leak scan done
 
-## 4. Output stream behaviour (`output.php`)
+## 4. Output stream behaviour on non-blocking streams (`output.php`)
 
 ```text
-1 slow reader: delivered=all bytes md5match=yes in 2.0s
+1 slow reader: delivered=all bytes md5match=yes in 2.2s
 2 stuck reader: OutputException after 4.0s (The output stream made no progress.)
 3 closed stdout: OutputException
 4 stderr unavailable: err() returned normally; usage error exit=2
 ```
 
-## 5. Regression of earlier tasks (same session)
+These cases use non-blocking pipes (or closed streams). They show that partial writes are continued and that zero-progress writes are abandoned after about five seconds.
 
-- `docker/php/verify-runtime.php`: all checks `[ok]`, exit 0.
-- HTTP after extracting `WarningsAsExceptions`: `/api/health` 200; unknown path 404; `POST /api/health` 405; with the database stopped 503 `database_unavailable`, 200 again after restart. The database port remains unpublished (`PortBindings` is `{}`).
-- Handler mask: a warning is converted to `ErrorException`; `@` suppressed errors are not.
+### 4b. Blocking stream with a stalled reader (`blocking.php`, run under `timeout 6`)
+
+```text
+exit=124
+```
+
+Exit 124 means `timeout` had to kill the process: with a blocking pipe whose reader never reads, `fwrite()` did not return within 6 seconds. The stall handling of section 4 does not apply to blocking streams, so a stalled reader can block output indefinitely. This is a known, documented limitation.
+
+## 5. Regression of earlier tasks (re-run after the corrections)
+
+- `docker/php/verify-runtime.php`: exit 0.
+- HTTP: `/api/health` 200; unknown path 404; `POST /api/health` 405. The database-stopped 503 case was verified in the earlier run and is unaffected by these CLI-only changes.
+- Handler mask (earlier run): a warning is converted to `ErrorException`; `@` suppressed errors are not.
 
 ## 6. Limitations
 
 - Fatal errors, memory exhaustion and hard process termination cannot be intercepted: PHP exits with its own code (255 for a fatal) and may leave partial output. `display_errors=stderr` keeps their text off stdout.
 - If a write to stdout fails after some output was already delivered, the failure is reported on stderr with exit 1, but the earlier output cannot be recalled.
+- A blocking `fwrite()` to a stream whose reader has stopped is not bounded in time (section 4b). The retry limit applies only when a write makes no progress.
 - The slow-reader and stuck-reader results depend on timing (about 2 s and 4 s here); they should be written with generous tolerances.
-- `bin/sync` has a shebang line; a Windows checkout that converts it to CRLF is not affected when run as `php bin/sync`, and direct execution was not tested.
+- A lone `-` and any separated value beginning with `-` are rejected as option-like; standard input is not supported.
+- `bin/sync` has a shebang line; direct execution was not tested. It is run as `php bin/sync`.
 
 ## Appendix: harness sources
 
@@ -197,6 +244,33 @@ t U23 --help extra
 t U24 import --help
 t U25 import --file $F --token=SECRETVALUE123
 t U26 SECRETCMD=abc
+# Hyphen-leading separated values (review correction 1)
+t V1 import --file -x
+t V2 import --file -
+t V3 import --file=-x.csv
+t V4 import --file ./-x.csv
+t V5 import --file $F --format -x
+t V6 import --file=-
+# Secret-looking unrecognised tokens must never be echoed (review correction 2)
+echo
+echo "| id | arguments | exit | stdout bytes | stderr (first line) | secret echoed |"
+echo "|---|---|---|---|---|---|"
+k() {
+  label="$1"; shift
+  php bin/sync "$@" >/tmp/o 2>/tmp/e; code=$?
+  if grep -q -i -E 'secret|abc123|hunter' /tmp/e; then leak=LEAK; else leak=none; fi
+  printf '| %s | `%s` | %s | %s | %s | %s |\n' "$label" "$*" "$code" "$(wc -c </tmp/o | tr -d ' ')" "$(head -n1 /tmp/e)" "$leak"
+}
+k K1 SECRETCMD
+k K2 SECRETCMD=abc123
+k K3 import --file $F --secret-token
+k K4 import --file $F --secret-token=abc123
+k K5 import --file $F -sSECRETVAL
+k K6 import --file $F SECRETARG
+k K7 create-schema --secret-token=abc123
+k K8 create-schema SECRETARG
+k K9 import --file $F --password=hunter2
+echo
 # Robustness
 printf '| E1 | `--help` with stdout to /dev/full | ' ; php bin/sync --help >/dev/full 2>/tmp/e; printf '%s | n/a | %s |\n' "$?" "$(head -n1 /tmp/e)"
 printf '| E2 | `` (no command) with stderr closed | ' ; php bin/sync >/tmp/o 2>&-; printf '%s | %s | (stderr closed) |\n' "$?" "$(wc -c </tmp/o | tr -d ' ')"
@@ -229,7 +303,7 @@ $cases = [
   ['--format=text','--file','a.csv'], ['--dry-run','--file=a=b.csv'], ['--file','a.csv','--format=json','--dry-run'],
   ['--file','-'], [], ['--file','--format=json'], ['--file'], ['--file=',], ['--file','a.csv','--format=Json'],
   ['--file','a.csv','--format='], ['--file','a.csv','--file','b.csv'], ['--file','a.csv','--format=json','--format=text'],
-  ['--file','a.csv','--dry-run=yes'], ['--file','a.csv','-x'], ['--file','a.csv','pos'], ['--file','a.csv','--password=hunter2'],
+  ['--file','a.csv','--dry-run=yes'], ['--file','a.csv','-x'], ['--file','a.csv','pos'], ['--file','a.csv','--password=hunter2'], ['--file','-x'], ['--file','-'], ['--file=-x.csv'], ['--file','./-x.csv'], ['--file=-'], ['--file','a.csv','--format','-x'],
 ];
 foreach ($cases as $c) {
   $label = $c === [] ? '(no args)' : implode(' ', $c);
@@ -307,4 +381,18 @@ $out = new Output(STDOUT, $closed2);
 $out->err("diagnostic that cannot be delivered\n");
 $app = new Application($out, []);
 printf("4 stderr unavailable: err() returned normally; usage error exit=%d\n", $app->run(['sync']));
+```
+
+### blocking.php
+```php
+<?php
+declare(strict_types=1);
+// Demonstrates the documented limitation: a BLOCKING pipe whose reader never reads.
+// Run under `timeout 6`; exit code 124 means the write was still blocked.
+require '/app/vendor/autoload.php';
+use EnrolmentSync\Delivery\Cli\{Output, OutputException};
+$p = proc_open(['sh', '-c', 'sleep 30'], [0 => ['pipe', 'r']], $pipes); // blocking by default
+$t = microtime(true);
+try { (new Output($pipes[0], STDERR))->out(str_repeat('0123456789abcdef', 100000)); echo "returned\n"; }
+catch (OutputException $e) { printf("OutputException after %.1fs\n", microtime(true) - $t); }
 ```
