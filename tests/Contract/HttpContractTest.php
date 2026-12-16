@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace EnrolmentSync\Tests\Contract;
 
+use EnrolmentSync\Tests\Support\FixtureProcess;
 use EnrolmentSync\Tests\Support\HttpServer;
 use EnrolmentSync\Tests\Support\TestDatabaseConfig;
 use PHPUnit\Framework\TestCase;
@@ -89,6 +90,33 @@ final class HttpContractTest extends TestCase
         self::assertTrue($response->json()['error']['retryable']);
         $this->assertSecurityHeaders($response->headers);
         self::assertStringNotContainsString('wrong-password-value-91', $response->body . $server->log());
+    }
+
+    public function testHealthIs503WithinTheReadinessTimeoutWhenTheDatabaseAcceptsAndStalls(): void
+    {
+        $stall = FixtureProcess::start('stalling-server.php', ['12']);
+        try {
+            $server = $this->serve([
+                'DB_HOST' => '127.0.0.1', 'DB_PORT' => $stall->port(), 'DB_NAME' => 'stall_db',
+                'DB_USER' => 'stall_user', 'DB_PASSWORD' => 'stall-password-5521',
+            ]);
+
+            $started = microtime(true);
+            $response = $server->request('GET', '/api/health');
+            $elapsed = microtime(true) - $started;
+
+            self::assertContains('ACCEPTED', $stall->lines(), 'the connection must actually have reached the stalled server');
+            self::assertSame(503, $response->status);
+            self::assertSame('database_unavailable', $response->json()['error']['code']);
+            // Request duration here is dominated by the 2 second readiness connect timeout; it is not a general
+            // guarantee for every network failure.
+            self::assertGreaterThan(1.5, $elapsed);
+            self::assertLessThan(4.5, $elapsed);
+            self::assertStringNotContainsString('stall-password-5521', $response->body . $server->log());
+            self::assertStringNotContainsString('stall_user', $response->body);
+        } finally {
+            $stall->stop();
+        }
     }
 
     public function testHealthIsASafe500WhenConfigurationIsMissing(): void
