@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace EnrolmentSync\Tests\Support;
 
-use EnrolmentSync\Infrastructure\Database\ConnectionFactory;
-use PDO;
-
 /**
  * Creates throwaway databases on the disposable test server, only to test the guard's
- * refusals. It first requires the configured test database to pass the guard, so it
- * can never act on a server that is not the disposable one, and it only ever drops
- * databases it created itself.
+ * refusals.
+ *
+ * Every administrative statement (CREATE, ALTER and DROP) runs through the verified
+ * connection to the marked test database that is passed in, which re-verifies database
+ * identity, user and markers immediately before each statement. Database names are
+ * generated here, and cleanup only ever drops databases this helper created itself.
  */
 final class ScratchDatabases
 {
@@ -19,12 +19,15 @@ final class ScratchDatabases
 
     /** @var list<string> */
     private array $created = [];
-    private PDO $maintenance;
 
-    public function __construct(private readonly TestDatabaseConfig $config)
+    public function __construct(private readonly TestDatabase $admin, private readonly TestDatabaseConfig $config)
     {
-        TestDatabase::open($config);
-        $this->maintenance = (new ConnectionFactory())->connect($config->withName('postgres')->toSettings(), 5, 30000);
+    }
+
+    /** @return list<string> names of the scratch databases that currently exist because of this helper */
+    public function names(): array
+    {
+        return $this->created;
     }
 
     /** A database with no marker at all. */
@@ -37,7 +40,7 @@ final class ScratchDatabases
     public function wrongMarker(): TestDatabaseConfig
     {
         $target = $this->create();
-        $this->maintenance->exec(sprintf(
+        $this->admin->administer(sprintf(
             "ALTER DATABASE %s SET %s = 'wrong-marker'",
             $this->quote($target->name),
             TestDatabaseGuard::MARKER_KEY
@@ -50,13 +53,13 @@ final class ScratchDatabases
     public function ambiguousMarker(): TestDatabaseConfig
     {
         $target = $this->create();
-        $this->maintenance->exec(sprintf(
+        $this->admin->administer(sprintf(
             "ALTER DATABASE %s SET %s = '%s'",
             $this->quote($target->name),
             TestDatabaseGuard::MARKER_KEY,
             TestDatabaseGuard::MARKER_VALUE
         ));
-        $this->maintenance->exec(sprintf(
+        $this->admin->administer(sprintf(
             "ALTER ROLE %s IN DATABASE %s SET %s = 'conflicting-marker'",
             $this->quote($this->config->user),
             $this->quote($target->name),
@@ -66,18 +69,28 @@ final class ScratchDatabases
         return $target;
     }
 
+    /**
+     * Drops the scratch databases this helper created. A database stays in the list until
+     * its DROP has succeeded, so a refused cleanup can be retried.
+     *
+     * @throws TestDatabaseRefused when the maintenance connection no longer verifies
+     */
     public function dropAll(): void
     {
-        foreach ($this->created as $name) {
-            $this->maintenance->exec('DROP DATABASE IF EXISTS ' . $this->quote($name) . ' WITH (FORCE)');
+        foreach ($this->created as $index => $name) {
+            if (!str_starts_with($name, self::PREFIX)) {
+                throw new TestDatabaseRefused('Refusing to drop a database that is not a scratch database.');
+            }
+            $this->admin->administer('DROP DATABASE IF EXISTS ' . $this->quote($name) . ' WITH (FORCE)');
+            unset($this->created[$index]);
         }
-        $this->created = [];
+        $this->created = array_values($this->created);
     }
 
     private function create(): TestDatabaseConfig
     {
         $name = self::PREFIX . bin2hex(random_bytes(6));
-        $this->maintenance->exec('CREATE DATABASE ' . $this->quote($name));
+        $this->admin->administer('CREATE DATABASE ' . $this->quote($name));
         $this->created[] = $name;
 
         return $this->config->withName($name);

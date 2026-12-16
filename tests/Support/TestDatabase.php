@@ -52,6 +52,20 @@ final class TestDatabase
     }
 
     /**
+     * Runs one administrative statement on this verified connection, after re-verifying
+     * the connection immediately beforehand. Statements such as CREATE DATABASE and DROP
+     * DATABASE cannot run inside a transaction block, so the verification and the
+     * statement cannot be atomic; the window between them is a known limitation.
+     *
+     * @throws TestDatabaseRefused when re-verification fails; the statement is not run then
+     */
+    public function administer(string $statement): void
+    {
+        $this->guard->assertDisposable($this->pdo, $this->config);
+        $this->pdo->exec($statement);
+    }
+
+    /**
      * Drops and recreates the public schema, so every test starts from a known state
      * even when the database server keeps running between runs.
      *

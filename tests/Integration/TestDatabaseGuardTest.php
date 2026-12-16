@@ -21,11 +21,14 @@ use PHPUnit\Framework\Attributes\DataProvider;
 final class TestDatabaseGuardTest extends IntegrationTestCase
 {
     private ScratchDatabases $scratch;
+    private TestDatabase $admin;
 
     protected function setUp(): void
     {
         parent::setUp();
-        $this->scratch = new ScratchDatabases($this->config);
+        // The scratch helper administers other databases only through this verified connection.
+        $this->admin = TestDatabase::open($this->config);
+        $this->scratch = new ScratchDatabases($this->admin, $this->config);
     }
 
     protected function tearDown(): void
@@ -38,9 +41,32 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
         return (new ConnectionFactory())->connect(($config ?? $this->config)->toSettings(), 5, 30000);
     }
 
-    private function sentinelExists(PDO $pdo): bool
+    private function createSentinel(PDO $pdo, int $value): void
     {
-        return (bool) $pdo->query("SELECT to_regclass('public.guard_sentinel') IS NOT NULL")->fetchColumn();
+        $pdo->exec('CREATE TABLE guard_sentinel (id int)');
+        $pdo->exec('INSERT INTO guard_sentinel VALUES (' . $value . ')');
+    }
+
+    /** The sentinel table exists and still holds exactly its one row, with its original value. */
+    private function assertSentinelIntact(PDO $pdo, int $value): void
+    {
+        self::assertTrue(
+            (bool) $pdo->query("SELECT to_regclass('public.guard_sentinel') IS NOT NULL")->fetchColumn(),
+            'the sentinel table must still exist'
+        );
+        self::assertSame(
+            [$value],
+            array_map('intval', $pdo->query('SELECT id FROM guard_sentinel')->fetchAll(PDO::FETCH_COLUMN)),
+            'the sentinel row must be unchanged'
+        );
+    }
+
+    private function databaseExists(string $name): bool
+    {
+        $statement = $this->database->pdo()->prepare('SELECT count(*) FROM pg_database WHERE datname = :name');
+        $statement->execute(['name' => $name]);
+
+        return (int) $statement->fetchColumn() === 1;
     }
 
     // --- configuration -------------------------------------------------------------------
@@ -128,8 +154,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
     {
         $unmarked = $this->scratch->unmarked();
         $pdo = $this->raw($unmarked);
-        $pdo->exec('CREATE TABLE guard_sentinel (id int)');
-        $pdo->exec('INSERT INTO guard_sentinel VALUES (1)');
+        $this->createSentinel($pdo, 7);
         // The attack: make the session claim the expected marker.
         $pdo->exec(sprintf("SET %s = '%s'", TestDatabaseGuard::MARKER_KEY, TestDatabaseGuard::MARKER_VALUE));
 
@@ -140,7 +165,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
             self::assertStringContainsString('no persisted test marker', $e->getMessage());
         }
 
-        self::assertTrue($this->sentinelExists($this->raw($unmarked)), 'sentinel data must be intact');
+        $this->assertSentinelIntact($this->raw($unmarked), 7);
     }
 
     public function testAConflictingSessionMarkerIsRefused(): void
@@ -172,8 +197,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
     public function testResetIsRefusedWhenTheMarkerChangesAfterAdoptionAndLeavesDataIntact(): void
     {
         $database = TestDatabase::adopt($this->raw(), $this->config);
-        $database->pdo()->exec('CREATE TABLE guard_sentinel (id int)');
-        $database->pdo()->exec('INSERT INTO guard_sentinel VALUES (1)');
+        $this->createSentinel($database->pdo(), 7);
         // After adoption the same connection's session marker is tampered with.
         $database->pdo()->exec(sprintf("SET %s = 'tampered'", TestDatabaseGuard::MARKER_KEY));
 
@@ -184,9 +208,7 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
             // expected
         }
 
-        $other = $this->database->pdo();
-        self::assertTrue($this->sentinelExists($other));
-        self::assertSame(1, (int) $other->query('SELECT count(*) FROM guard_sentinel')->fetchColumn());
+        $this->assertSentinelIntact($this->database->pdo(), 7);
     }
 
     public function testResetRemovesObjectsFromTheVerifiedTestDatabase(): void
@@ -195,6 +217,74 @@ final class TestDatabaseGuardTest extends IntegrationTestCase
 
         $this->database->reset();
 
-        self::assertFalse($this->sentinelExists($this->database->pdo()));
+        self::assertFalse((bool) $this->database->pdo()->query("SELECT to_regclass('public.guard_sentinel') IS NOT NULL")->fetchColumn());
+    }
+
+    // --- scratch database administration goes through a verified connection ---------------
+
+    public function testScratchAdministrationIsRefusedOnceTheMaintenanceConnectionNoLongerVerifies(): void
+    {
+        $unmarked = $this->scratch->unmarked();
+        $this->createSentinel($this->raw($unmarked), 7);
+        $this->admin->pdo()->exec(sprintf("SET %s = 'tampered'", TestDatabaseGuard::MARKER_KEY));
+
+        try {
+            // Destructive cleanup is refused ...
+            try {
+                $this->scratch->dropAll();
+                self::fail('Cleanup must be refused on a connection that no longer verifies.');
+            } catch (TestDatabaseRefused) {
+                // expected
+            }
+            // ... and so is creating another database; nothing is recorded for it.
+            try {
+                $this->scratch->unmarked();
+                self::fail('Creation must be refused on a connection that no longer verifies.');
+            } catch (TestDatabaseRefused) {
+                // expected
+            }
+
+            // The scratch database and its sentinel row survived the refused cleanup.
+            self::assertSame([$unmarked->name], $this->scratch->names());
+            self::assertTrue($this->databaseExists($unmarked->name));
+            $this->assertSentinelIntact($this->raw($unmarked), 7);
+        } finally {
+            $this->admin->pdo()->exec('RESET ' . TestDatabaseGuard::MARKER_KEY);
+        }
+
+        // Once the connection verifies again, cleanup succeeds through it.
+        $this->scratch->dropAll();
+
+        self::assertSame([], $this->scratch->names());
+        self::assertFalse($this->databaseExists($unmarked->name));
+    }
+
+    public function testCleanupDropsOnlyDatabasesTheHelperCreated(): void
+    {
+        $foreign = 'guard_scratch_foreign_' . bin2hex(random_bytes(4));
+        $this->admin->administer('CREATE DATABASE "' . $foreign . '"');
+        $this->scratch->unmarked();
+
+        try {
+            $this->scratch->dropAll();
+
+            self::assertTrue($this->databaseExists($foreign), 'a database the helper did not create is never dropped');
+        } finally {
+            $this->admin->administer('DROP DATABASE IF EXISTS "' . $foreign . '" WITH (FORCE)');
+        }
+    }
+
+    public function testNormalCleanupRemovesTheScratchDatabases(): void
+    {
+        $names = [$this->scratch->unmarked()->name, $this->scratch->wrongMarker()->name, $this->scratch->ambiguousMarker()->name];
+        foreach ($names as $name) {
+            self::assertTrue($this->databaseExists($name));
+        }
+
+        $this->scratch->dropAll();
+
+        foreach ($names as $name) {
+            self::assertFalse($this->databaseExists($name));
+        }
     }
 }
