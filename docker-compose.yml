@@ -81,13 +81,20 @@ services:
 
   # Test runner. It is not on the application network, receives no application credentials,
   # needs no external connectivity (dependencies come from the shared `vendor` volume,
-  # installed beforehand through the `api` service) and mounts the sources read-only.
+  # installed beforehand through the `api` service) and mounts only the directories and files
+  # the application and the test suites need, read-only. The project root is deliberately NOT
+  # mounted, so a local `.env` (application credentials) or `.git` is never visible to it.
   test:
     profiles: ["test"]
     build: *php-build
     working_dir: /app
     volumes:
-      - ./:/app:ro
+      - ./bin:/app/bin:ro
+      - ./public:/app/public:ro
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+      - ./sample:/app/sample:ro
+      - ./phpunit.xml.dist:/app/phpunit.xml.dist:ro
       - vendor:/app/vendor:ro
     environment:
       TEST_DB_HOST: db-test
