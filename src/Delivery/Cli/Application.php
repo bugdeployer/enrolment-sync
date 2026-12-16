@@ -89,7 +89,7 @@ TEXT;
 
         $command = $this->commands[$arguments[0]] ?? null;
         if ($command === null) {
-            throw UsageException::unknownCommand($arguments[0]);
+            throw UsageException::unknownCommand();
         }
 
         return $command(array_slice($arguments, 1), $this->output);

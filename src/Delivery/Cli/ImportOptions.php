@@ -44,7 +44,7 @@ final readonly class ImportOptions
 
             if (!in_array($name, ['--file', '--format', '--dry-run'], true)) {
                 if (str_starts_with($argument, '-')) {
-                    throw UsageException::unknownOption($argument);
+                    throw UsageException::unknownOption();
                 }
 
                 throw new UsageException('Unexpected argument.');

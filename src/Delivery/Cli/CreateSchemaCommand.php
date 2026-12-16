@@ -18,7 +18,7 @@ final class CreateSchemaCommand
     {
         if ($arguments !== []) {
             throw str_starts_with($arguments[0], '-')
-                ? UsageException::unknownOption($arguments[0])
+                ? UsageException::unknownOption()
                 : new UsageException('Unexpected argument.');
         }
 
