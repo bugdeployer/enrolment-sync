@@ -26,15 +26,28 @@ use TypeError;
  */
 final class Output
 {
-    private const MAX_CONSECUTIVE_STALLS = 5;
-    private const STALL_WAIT_SECONDS = 1;
+    public const DEFAULT_MAX_STALLS = 5;
+    public const DEFAULT_STALL_WAIT_MICROSECONDS = 1_000_000;
 
     /**
      * @param resource $stdout
      * @param resource $stderr
+     * @param int $maxStalls consecutive zero-progress writes tolerated before giving up (1-10000)
+     * @param int $stallWaitMicroseconds wait for writability after each stalled write (0-10000000)
+     * @throws \InvalidArgumentException for out-of-range tunables
      */
-    public function __construct(private $stdout, private $stderr)
-    {
+    public function __construct(
+        private $stdout,
+        private $stderr,
+        private readonly int $maxStalls = self::DEFAULT_MAX_STALLS,
+        private readonly int $stallWaitMicroseconds = self::DEFAULT_STALL_WAIT_MICROSECONDS
+    ) {
+        if ($maxStalls < 1 || $maxStalls > 10_000) {
+            throw new \InvalidArgumentException('maxStalls must be between 1 and 10000.');
+        }
+        if ($stallWaitMicroseconds < 0 || $stallWaitMicroseconds > 10_000_000) {
+            throw new \InvalidArgumentException('stallWaitMicroseconds must be between 0 and 10000000.');
+        }
     }
 
     /**
@@ -76,7 +89,7 @@ final class Output
                 throw new OutputException('The output stream could not be written.');
             }
             if ($written === 0) {
-                if (++$stalls >= self::MAX_CONSECUTIVE_STALLS) {
+                if (++$stalls >= $this->maxStalls) {
                     throw new OutputException('The output stream made no progress.');
                 }
                 $this->waitUntilWritable($stream);
@@ -97,7 +110,7 @@ final class Output
             $read = null;
             $write = [$stream];
             $except = null;
-            if (stream_select($read, $write, $except, self::STALL_WAIT_SECONDS) === false) {
+            if (stream_select($read, $write, $except, intdiv($this->stallWaitMicroseconds, 1_000_000), $this->stallWaitMicroseconds % 1_000_000) === false) {
                 usleep(1000);
             }
         } catch (Throwable) {
