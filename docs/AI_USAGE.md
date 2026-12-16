@@ -169,3 +169,46 @@ Run from the host against `127.0.0.1:8080` on PHP 8.4.28 and PostgreSQL 16:
 - The built-in server's `PHP_CLI_SERVER_WORKERS` is documented by PHP as experimental. I observed two worker processes but did not measure concurrent request handling.
 - The Vite proxy is not wired (Task 29).
 - No `batch_origin` or similar logging requirement is implemented, per the human's earlier decision.
+
+---
+
+## Task 03 — Initialize the CLI and error boundary
+
+**Branch:** `feat/03-cli-initialization`. Tool: Claude Code (Sonnet 5.5).
+
+### AI involvement
+The agent proposed the design and argument grammar, implemented it after approval, wrote the verification harnesses (kept outside the repository, sources recorded in `docs/verification/task-03-cli-scenarios.md`), ran them and wrote this entry.
+
+### Significant recommendations and human decisions
+The human approved the plan with these changes and additions:
+- Extract the shared warnings-as-exceptions handler (`Infrastructure\Runtime\WarningsAsExceptions`), respecting the error-reporting mask, and re-run the Task 02 checks.
+- Do not echo user-supplied file paths or option values (the agent had proposed echoing the resolved options in the `not_implemented` diagnostic). The parser is verified directly instead.
+- Exit-code rule: invalid syntax or missing arguments is exit 2; a valid invocation with a missing, inaccessible or malformed file is exit 1; a completed import, including rejected rows, is exit 0. File access checks are deferred to the intake tasks.
+- Inline composition in `bin/sync` until Task 04, with safe handling of bootstrap, autoload and construction failures.
+- Checked output handling of partial writes, and error reporting that cannot fail recursively when stderr is unavailable.
+- Document limits for fatal errors, memory exhaustion and failures after output has begun.
+- Help is accepted only as a standalone invocation.
+
+### Incorrect or problematic AI output and corrections
+- **Value leak in usage errors:** the unknown-command message reported `SECRETCMD=abc` as `SECRETCMDabc`, because only characters outside a safe set were stripped and the text after `=` survived. Found by the executed scenarios (U26), not by review. Fixed to report only the part before `=` and re-verified.
+- **Brittle stall handling:** the first `Output` retried a zero-byte write only three times with a 1 ms pause, which would fail on a merely slow non-blocking reader. Identified by the agent while writing the output harness, before running it; replaced by waiting for writability with `stream_select` and giving up after about five seconds of no progress. Verified with a slow and a stuck reader.
+- The first attempt at the fault loop failed on PowerShell quoting and was moved into a script file; one Docker engine connection error was retried after the engine responded.
+
+### Verification performed (actual results)
+All in the `api` container (PHP 8.4.28, `memory_limit=128M`); full tables in `docs/verification/task-03-cli-scenarios.md`.
+- 9 recognised invocations (`create-schema`, `import` with each flag combination and both option forms): exit 1 `not_implemented`, stdout empty. `--help` and `-h`: exit 0, usage on stdout.
+- 26 usage-error cases (no command, unknown command, missing `--file`, missing or empty values, unsupported or wrong-case formats, unknown and short options, `--dry-run=1`, repeated options, extra positionals, `--`, `create-schema` with options, help with extra arguments, `import --help`): all exit 2, stdout empty.
+- Parser harness: default format `text`, `--dry-run` false by default, both option forms and orderings resolve correctly.
+- Injected warning, notice, deprecation, exception and `TypeError` with `--format=json`: exit 1, stdout empty, stderr only an operation id and exception class, no secret text or path; `@`-suppressed warning does not fail.
+- stdout to `/dev/full` or closed: exit 1 `output_failed`; stderr closed: exit codes unchanged (2 and 1). Partial writes: a 1.6 MB payload through a non-blocking pipe to a slow reader arrived complete (md5 match); a stuck reader gave an exception after about 4 s; a closed stream gave an exception; an unusable stderr did not throw.
+- Bootstrap: missing `vendor/autoload.php` and an autoloader that throws both exit 1 with `bootstrap_failed`, stdout empty, no message leaked.
+- A PHP parse error injected before startup went to stderr with stdout empty, exit code 255; a warning raised before the handler is registered went to stderr only.
+- Regression: `verify-runtime.php` exits 0; `/api/health` 200, 404, 405, 503 with the database stopped and 200 after restart; the database port stays unpublished.
+- No PHPUnit tests exist yet (Task 04); the scenarios are recorded for conversion.
+
+### Outstanding limitations
+- Fatal errors exit with PHP's own code 255 and cannot be intercepted; memory exhaustion, hard termination and failures after output has begun cannot be recovered, and earlier output cannot be recalled.
+- The timing of the slow/stuck reader checks is environment-dependent.
+- File existence, readability and malformed-file handling are not implemented (intake tasks).
+- Direct execution of `bin/sync` through its shebang was not tested; it is run as `php bin/sync`.
+- CLI composition is inline in `bin/sync` and duplicates nothing yet; Task 04 will consolidate it with the HTTP composition.
