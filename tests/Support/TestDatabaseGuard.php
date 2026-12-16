@@ -56,8 +56,11 @@ final class TestDatabaseGuard
         if ($identity['db'] !== $expected->name) {
             throw new TestDatabaseRefused('Connected to an unexpected database.');
         }
-        if ($identity['cu'] !== $expected->user || $identity['su'] !== $expected->user) {
-            throw new TestDatabaseRefused('Connected as an unexpected database user.');
+        if ($identity['cu'] !== $expected->user) {
+            throw new TestDatabaseRefused('The current database user is unexpected.');
+        }
+        if ($identity['su'] !== $expected->user) {
+            throw new TestDatabaseRefused('The session database user is unexpected.');
         }
 
         $entries = $pdo->query(
