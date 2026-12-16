@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace EnrolmentSync\Infrastructure\Database;
 
 use EnrolmentSync\Infrastructure\Config\DatabaseSettings;
-use PDO;
 use PDOException;
 
 final class DatabaseReadinessProbe implements ReadinessProbe
@@ -16,7 +15,7 @@ final class DatabaseReadinessProbe implements ReadinessProbe
     /**
      * @param array<string, string|false> $environment
      */
-    public function __construct(private readonly array $environment)
+    public function __construct(private readonly ConnectionFactory $connections, private readonly array $environment)
     {
     }
 
@@ -28,23 +27,11 @@ final class DatabaseReadinessProbe implements ReadinessProbe
         $settings = DatabaseSettings::fromEnvironment($this->environment);
 
         try {
-            $pdo = new PDO(
-                sprintf(
-                    'pgsql:host=%s;port=%s;dbname=%s;connect_timeout=%d',
-                    $settings->host,
-                    $settings->port,
-                    $settings->name,
-                    self::CONNECT_TIMEOUT_SECONDS
-                ),
-                $settings->user,
-                $settings->password,
-                [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
-            );
-            $pdo->exec('SET statement_timeout = ' . self::STATEMENT_TIMEOUT_MS);
+            $pdo = $this->connections->connect($settings, self::CONNECT_TIMEOUT_SECONDS, self::STATEMENT_TIMEOUT_MS);
 
             return $pdo->query('SELECT 1')->fetchColumn() === 1;
-        } catch (PDOException) {
-            // The driver message can contain host and user names, so it is not propagated.
+        } catch (DatabaseConnectionException | PDOException) {
+            // Neither exception text is propagated: it could contain host and user names.
             return false;
         }
     }

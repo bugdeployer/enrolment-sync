@@ -3,9 +3,7 @@
 
 declare(strict_types=1);
 
-use EnrolmentSync\Delivery\Cli\Application;
-use EnrolmentSync\Delivery\Cli\CreateSchemaCommand;
-use EnrolmentSync\Delivery\Cli\ImportCommand;
+use EnrolmentSync\Bootstrap\Composition;
 use EnrolmentSync\Delivery\Cli\Output;
 use EnrolmentSync\Infrastructure\Runtime\WarningsAsExceptions;
 
@@ -29,18 +27,11 @@ if (!is_file($autoload)) {
     exit(1);
 }
 
-// Composition is inline until the central composition of Task 04.
 try {
     require $autoload;
     (new WarningsAsExceptions())->register();
 
-    $application = new Application(
-        new Output(STDOUT, STDERR),
-        [
-            'create-schema' => new CreateSchemaCommand(),
-            'import' => new ImportCommand(),
-        ]
-    );
+    $application = (new Composition(getenv()))->cliApplication(new Output(STDOUT, STDERR));
 } catch (Throwable $e) {
     // Only the exception class is reported: messages can contain paths or secrets.
     $reportBootstrapFailure(sprintf(
