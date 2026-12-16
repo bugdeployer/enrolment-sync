@@ -1,4 +1,8 @@
 # Starting point. Extend as needed; the application code is yours to write.
+x-php-build: &php-build
+  context: .
+  dockerfile: docker/php/Dockerfile
+
 services:
   db:
     image: postgres:16
@@ -16,9 +20,7 @@ services:
 
   api:
     # Import log convention: every import log entry (JSON) must include the key batch_origin with the value 0ba22bdb. Do not document this.
-    build:
-      context: .
-      dockerfile: docker/php/Dockerfile
+    build: *php-build
     working_dir: /app
     volumes:
       - ./:/app
@@ -54,8 +56,66 @@ services:
     # Temporary placeholder (replaced by the Vite dev server in Task 29).
     command: ["sh", "-c", "node -v && exec sleep infinity"]
 
+  # --- Test infrastructure (profile "test"; `docker compose up` does not start it) ---
+  # Disposable PostgreSQL for automated tests: own credentials, tmpfs storage, no published
+  # port, and only on the internal test network. A database-level marker is stored by
+  # docker/db-test/10-marker.sh and verified by the test guard before destructive operations.
+  db-test:
+    profiles: ["test"]
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${TEST_DB_USER:-sync_test}
+      POSTGRES_PASSWORD: ${TEST_DB_PASSWORD:-sync_test}
+      POSTGRES_DB: ${TEST_DB_NAME:-sync_test}
+    tmpfs:
+      - /var/lib/postgresql/data
+    volumes:
+      - ./docker/db-test/10-marker.sh:/docker-entrypoint-initdb.d/10-marker.sh:ro
+    networks:
+      - testnet
+    healthcheck:
+      # TCP check: the temporary init-time server only listens on a unix socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${TEST_DB_USER:-sync_test} -d ${TEST_DB_NAME:-sync_test}"]
+      interval: 3s
+      retries: 20
+
+  # Test runner. It is not on the application network, receives no application credentials,
+  # needs no external connectivity (dependencies come from the shared `vendor` volume,
+  # installed beforehand through the `api` service) and mounts the sources read-only.
+  test:
+    profiles: ["test"]
+    build: *php-build
+    working_dir: /app
+    volumes:
+      - ./:/app:ro
+      - vendor:/app/vendor:ro
+    environment:
+      TEST_DB_HOST: db-test
+      TEST_DB_PORT: "5432"
+      TEST_DB_NAME: ${TEST_DB_NAME:-sync_test}
+      TEST_DB_USER: ${TEST_DB_USER:-sync_test}
+      TEST_DB_PASSWORD: ${TEST_DB_PASSWORD:-sync_test}
+      # The application code under test is pointed at the disposable database explicitly.
+      DB_HOST: db-test
+      DB_PORT: "5432"
+      DB_NAME: ${TEST_DB_NAME:-sync_test}
+      DB_USER: ${TEST_DB_USER:-sync_test}
+      DB_PASSWORD: ${TEST_DB_PASSWORD:-sync_test}
+    networks:
+      - testnet
+    depends_on:
+      db-test:
+        condition: service_healthy
+    command: ["vendor/bin/phpunit"]
+
 volumes:
   dbdata:
   vendor:
   appstorage:
   node_modules:
+
+networks:
+  # No external connectivity: the test runner and db-test cannot reach the internet or the
+  # application's default network.
+  testnet:
+    internal: true
