@@ -13,9 +13,16 @@ use TypeError;
  * separate. stdout writes are checked and complete or throw; stderr writes are
  * best effort so error reporting can never fail recursively.
  *
- * Partial writes are continued. A write that makes no progress is retried after
- * waiting for the stream to become writable, and abandoned after repeated
- * waits (about five seconds) without any progress.
+ * Partial writes are continued. When a write returns without progress (as a
+ * non-blocking stream does), it is retried after waiting for the stream to
+ * become writable, and abandoned after repeated waits (about five seconds)
+ * without any progress.
+ *
+ * Limitation: this bounds consecutive zero-progress writes, not the duration of
+ * a single blocking fwrite(). On a blocking stream whose reader has stopped
+ * reading, fwrite() can block indefinitely and no timeout applies. Stream
+ * timeouts are deliberately not handled here; revisit when streamed import
+ * results are implemented.
  */
 final class Output
 {
