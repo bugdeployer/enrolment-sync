@@ -16,9 +16,12 @@ use Throwable;
  *  2. the marker is persisted at database level in pg_db_role_setting (a session-level
  *     SET cannot create or shadow that catalog entry), exactly once, with the expected
  *     value, and not additionally overridden for any role in that database;
- *  3. the marker the session currently sees equals the persisted one (so a session-level
- *     override, conflicting or not, is rejected).
- * Any mismatch, ambiguity or error while verifying is a refusal.
+ *  3. the marker the session currently sees equals the persisted one, so a session-level
+ *     override with a conflicting value is rejected.
+ * A session-level override whose value equals a valid persisted marker is not detected and
+ * need not be: it changes nothing, because step 2 independently refuses any database that
+ * has no valid persisted marker, so a session setting can never make an unmarked database
+ * acceptable. Any mismatch, ambiguity or error while verifying is a refusal.
  */
 final class TestDatabaseGuard
 {

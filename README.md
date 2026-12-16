@@ -34,9 +34,12 @@ Development is incremental, one reviewed task at a time (see `docs/IMPLEMENTATIO
 
 Design and decisions: `docs/REQUIREMENTS.md`, `docs/DECISIONS.md`, `docs/ARCHITECTURE.md`, `docs/IMPLEMENTATION_PLAN.md`. A record of AI-assisted development is in `docs/AI_USAGE.md`.
 
-## Running the application
+## First run
+
+On a fresh checkout, install the PHP dependencies **before** starting the stack. The first command builds the PHP image if needed; the `vendor` volume it fills is shared by the API and the test runner:
 
 ```powershell
+docker compose run --rm --no-deps api composer install
 docker compose up
 ```
 
@@ -54,11 +57,7 @@ Configuration comes from environment variables; see `.env.example` for the local
 
 ## Running the tests
 
-Dependencies are installed once through the `api` service (the test runner has no internet access and reads the same `vendor` volume):
-
-```powershell
-docker compose run --rm --no-deps api composer install
-```
+The test runner has no internet access and reads the `vendor` volume filled by the `composer install` step of [First run](#first-run); do that first on a fresh checkout.
 
 | Purpose | Command |
 |---|---|
@@ -74,7 +73,8 @@ Suites: **unit** (no database), **integration** (real PostgreSQL 16 on `db-test`
 ### Test isolation
 
 - Tests run against `db-test`, a separate disposable PostgreSQL 16 service with its own credentials (`TEST_DB_*`), `tmpfs` storage and no published port. It exists only under the `test` Compose profile, so `docker compose up` does not start it.
-- The `test` runner and `db-test` sit on an `internal` network with no external connectivity and no route to the application's network. The runner holds only test credentials and mounts the sources read-only.
-- The test database carries a persisted, database-level marker. Before any destructive statement, `tests/Support/TestDatabaseGuard` verifies on the same connection the database name, the connected user, and the marker through the `pg_db_role_setting` catalog (a session-level `SET` cannot satisfy it). Every `TEST_DB_*` value is required; there is no fallback to the application's `DB_*` settings, and any verification error means refusal.
+- The `test` runner and `db-test` sit on an `internal` network with no external connectivity and no route to the application's network. The runner's environment holds only test credentials. Its source mounts are read-only and limited to `bin`, `public`, `src`, `tests`, `sample` and `phpunit.xml.dist`; the project root is not mounted, so a local `.env` or `.git` is not visible inside it.
+- The test database carries a persisted, database-level marker. Before any destructive statement, `tests/Support/TestDatabaseGuard` verifies on the same connection the database name, the connected and session users, and the marker through the `pg_db_role_setting` catalog. It refuses a missing, wrong or ambiguous persisted marker and a session value that conflicts with the persisted one; because the persisted marker is required, a session-level `SET` can never make an unmarked database acceptable. (A session value identical to a valid persisted marker is not detected and does not need to be.) Every `TEST_DB_*` value is required; there is no fallback to the application's `DB_*` settings, and any verification error means refusal.
+- Administrative statements on throwaway scratch databases (used to test those refusals) run through one verified connection to the marked test database, which is re-verified immediately before each statement; cleanup only drops databases the helper created. `CREATE`/`DROP DATABASE` cannot run in a transaction, so verification and statement are not atomic.
 - `db-test` keeps running between runs. Each integration test resets the `public` schema first, so runs are independent without manual cleanup.
 - Limitation: inside the disposable server, tests connect as PostgreSQL's bootstrap superuser, like the application database in this development setup. A non-superuser test role is deferred.

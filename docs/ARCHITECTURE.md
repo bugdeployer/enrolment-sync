@@ -1,6 +1,7 @@
 # Enrolment Sync — Architecture
 
-**Status:** Revised implementation baseline — independent design review incorporated. Implementation is in progress (foundation, HTTP health endpoint, CLI infrastructure and test infrastructure, Tasks 01–04); the import behaviour and its acceptance tests are pending.  
+**Status:** Revised implementation baseline — independent design review incorporated. Implementation is in progress (foundation, HTTP health endpoint, CLI infrastructure and test infrastructure, Tasks 01–04); the import behaviour and its acceptance tests are pending.
+
 **Scope:** Required coding challenge deliverables; optional MCP integration is deferred until the core is verified.
 
 **Risk objective:** Keep memory bounded, prevent partial business writes, and make overload and ordinary failures actionable. Low residual risk is an acceptance target, not a benchmark result. This is a single-host challenge application, not an HA production service.
