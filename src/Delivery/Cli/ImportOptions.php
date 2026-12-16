@@ -9,8 +9,10 @@ namespace EnrolmentSync\Delivery\Cli;
  *
  * Grammar: `--file <path>` or `--file=<path>`, `--format json|text` or
  * `--format=json|text` (default text) and the bare flag `--dry-run`. Every
- * option may appear at most once. Problems are reported in argument order,
- * then a missing `--file`.
+ * option may appear at most once. A separated value that begins with `-` is
+ * treated as a missing value, because it is indistinguishable from an option;
+ * a path that begins with a hyphen is given as `--file=-x.csv` or `--file ./-x.csv`.
+ * Problems are reported in argument order, then a missing `--file`.
  */
 final readonly class ImportOptions
 {
@@ -62,7 +64,7 @@ final readonly class ImportOptions
 
             if ($inline === null) {
                 $next = $arguments[$i + 1] ?? null;
-                if ($next === null || str_starts_with($next, '--')) {
+                if ($next === null || str_starts_with($next, '-')) {
                     throw new UsageException(sprintf('Option %s requires a value.', $name));
                 }
                 $inline = $next;
