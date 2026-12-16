@@ -1,0 +1,53 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use EnrolmentSync\Delivery\Cli\Application;
+use EnrolmentSync\Delivery\Cli\CreateSchemaCommand;
+use EnrolmentSync\Delivery\Cli\ImportCommand;
+use EnrolmentSync\Delivery\Cli\Output;
+use EnrolmentSync\Infrastructure\Runtime\WarningsAsExceptions;
+
+// Configure PHP error output before any application work: diagnostics must
+// never reach stdout, which may carry machine-readable JSON.
+error_reporting(E_ALL);
+ini_set('display_errors', 'stderr');
+
+// Reports a failure before the Application exists. It must not fail itself.
+$reportBootstrapFailure = static function (string $line): void {
+    try {
+        fwrite(STDERR, $line);
+    } catch (Throwable) {
+        // stderr is unavailable; nothing else can be done.
+    }
+};
+
+$autoload = __DIR__ . '/../vendor/autoload.php';
+if (!is_file($autoload)) {
+    $reportBootstrapFailure("sync: error [bootstrap_failed]: Dependencies are not installed. Run 'composer install'.\n");
+    exit(1);
+}
+
+// Composition is inline until the central composition of Task 04.
+try {
+    require $autoload;
+    (new WarningsAsExceptions())->register();
+
+    $application = new Application(
+        new Output(STDOUT, STDERR),
+        [
+            'create-schema' => new CreateSchemaCommand(),
+            'import' => new ImportCommand(),
+        ]
+    );
+} catch (Throwable $e) {
+    // Only the exception class is reported: messages can contain paths or secrets.
+    $reportBootstrapFailure(sprintf(
+        "sync: error [bootstrap_failed]: The CLI could not start. exception=%s\n",
+        $e::class
+    ));
+    exit(1);
+}
+
+exit($application->run($argv));
