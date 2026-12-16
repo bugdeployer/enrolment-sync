@@ -1,6 +1,6 @@
 # Enrolment Sync — Incremental Implementation Plan
 
-**Status:** Implementation plan — pending execution and verification.
+**Status:** Implementation in progress. Tasks 01–03 are merged; Task 04 (test infrastructure) is in review. Tasks 05–35 are pending.
 
 **Basis:** Revised `docs/ARCHITECTURE.md` (round-2 review incorporated), existing `DECISIONS.md`, `docs/REQUIREMENTS.md`, and starter `docs/CONVENTIONS.md`. This plan breaks the architecture's eight stages into 34 small mandatory tasks and one optional task; it does not replace the brief or change the agreed business rules.
 
@@ -41,7 +41,8 @@ Revisit architecture only when a concrete contradiction, failing test, measured 
 - **Commit:** `build: configure php and postgres runtime`
 
 ### 02 — Initialize the HTTP API
-- **Scope:** Add `public/index.php`, minimal request routing/response helpers, `GET /api/health` and error envelope. Wire API service and Vite proxy. No upload/import routes yet. Health readiness uses a bounded DB connection check and exposes no credentials.
+- **Scope:** Add `public/index.php`, minimal request routing/response helpers, `GET /api/health` and error envelope. Wire API service and Vite proxy. No upload/import routes yet.
+  - **Approved deferral:** the Vite proxy was not implemented in Task 02 because no Vite project exists until Task 29 (the scope text above was not met on this point). Task 29 must implement it. Health readiness uses a bounded DB connection check and exposes no credentials.
 - **Acceptance:** Direct curl health returns JSON with 200 when ready; DB unavailable gives 503; unknown route 404; unsupported method 405 where applicable; no stack traces or raw DB messages. Verify actual local port.
 - **Commit:** `feat: initialize http api and health endpoint`
 
@@ -196,7 +197,7 @@ Revisit architecture only when a concrete contradiction, failing test, measured 
 ## 8. React and final verification (G6)
 
 ### 29 — Initialize React and typed API client
-- **Scope:** Strict React/TypeScript/Vite scaffold and minimal layout; typed fetch client and API error handling. No global store, routing or elaborate design system. Reuse Vite proxy.
+- **Scope:** Strict React/TypeScript/Vite scaffold and minimal layout; typed fetch client and API error handling. No global store, routing or elaborate design system. Implement the Vite proxy for `/api` to the API service (deferred from Task 02); it does not exist yet and is not to be "reused".
 - **Acceptance:** Build/typecheck; health/readiness error shown; safe React rendering, no raw HTML; typed responses and unknown errors handled. No real business logic duplicated in browser.
 - **Commit:** `feat: initialize react import interface`
 

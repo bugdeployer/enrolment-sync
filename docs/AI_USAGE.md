@@ -64,7 +64,7 @@ Not verified: a clean-clone build without Docker layer cache, or a Linux host (b
 
 ---
 
-## Task 02 — Initialize the HTTP API (PR #1, merged)
+## Task 02 — Initialize the HTTP API (PR #1, merged 2026-12-16 01:57 UTC as `f2b6891`)
 
 ### AI involvement
 The agent proposed a plan, then implemented the front controller, request/response/router/kernel, `GET /api/health` with a bounded database readiness check (2 s connect and statement timeouts), and the Compose change that serves the API with two PHP workers.
@@ -84,7 +84,7 @@ No automated tests yet (Task 04). Concurrent handling across the two workers is 
 
 ---
 
-## Task 03 — Initialize the CLI and error boundary (PR #2, open)
+## Task 03 — Initialize the CLI and error boundary (PR #2, merged 2026-12-16 02:28 UTC as `1593e78`)
 
 ### AI involvement
 The agent proposed the design and argument grammar, implemented `bin/sync`, `Application`, `ImportOptions`, `Output` and the command placeholders, wrote verification harnesses (sources in `docs/verification/task-03-cli-scenarios.md`) and ran them.
