@@ -33,14 +33,15 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-sync}
       DB_NAME: ${DB_NAME:-sync}
       STORAGE_PATH: /var/lib/enrolment-sync
+      PHP_CLI_SERVER_WORKERS: "2"
     ports:
       - "127.0.0.1:${API_PORT:-8080}:8080"
     depends_on:
       db:
         condition: service_healthy
-    # Temporary placeholder (replaced by the HTTP server in Task 02): verify the
-    # runtime, then keep the container alive for `docker compose exec`.
-    command: ["sh", "-c", "php docker/php/verify-runtime.php && exec sleep infinity"]
+    # PHP built-in server with two bounded workers (docs/ARCHITECTURE.md section 7.4).
+    # Runtime checks remain available via: docker compose exec api php docker/php/verify-runtime.php
+    command: ["php", "-S", "0.0.0.0:8080", "-t", "public", "public/index.php"]
 
   web:
     image: node:22
